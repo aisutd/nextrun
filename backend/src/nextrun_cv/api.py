@@ -659,6 +659,15 @@ def _queue_game(d: Path, background: BackgroundTasks, court: str, venue: str | N
     return s
 
 
+@app.post("/live/stop", status_code=204)
+def live_stop() -> None:
+    """End a live session without saving its frames (the phone recorded its own full-rate video and uploads
+    that through POST /games instead)."""
+    with _models_lock:
+        _live.update(record=False, times=[])
+    shutil.rmtree(LIVE_DIR, ignore_errors=True)
+
+
 @app.post("/live/save", response_model=GameStatus, status_code=202)
 def live_save(background: BackgroundTasks, court: COURTS = Form("highschool"), scoring: SCORING = Form("standard")):
     """End a recorded live session (POST /live/start?record=true): its frames become a video at the rate they

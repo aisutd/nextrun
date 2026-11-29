@@ -265,8 +265,8 @@ export type LiveGame = {
   players: { player: string; track_id: number | null; PTS: number; REB: number; AST: number; FGM: number; FGA: number; TOUCH: number }[];
   events: LiveEvent[];
 };
-// record: keep every frame on the backend so the session can be saved as a game (phones cannot record video
-// while grabbing frames in Expo Go).
+// record: keep every frame on the backend so the session can be saved as a game (the fallback for phones that
+// cannot record video while grabbing frames: Android in Expo Go).
 export async function liveStart(record = false): Promise<void> {
   const r = await fetch(`${API}/live/start${record ? "?record=true" : ""}`, { method: "POST" });
   if (!r.ok) throw new Error(`Live start failed (${r.status})`);
@@ -279,6 +279,10 @@ export async function liveFrame(jpeg: Blob | { uri: string }): Promise<LiveFrame
   const r = await fetch(`${API}/live/frame`, { method: "POST", body });
   if (!r.ok) throw new Error(`Live frame failed (${r.status})`);
   return r.json();
+}
+// End a live session and throw away the backend's copy of its frames (the phone uploads its own video instead).
+export async function liveStop(): Promise<void> {
+  await fetch(`${API}/live/stop`, { method: "POST" }).catch(() => {});
 }
 // Turn a recorded live session (liveStart(true)) into a game and run the full analysis on it.
 export async function liveSave(): Promise<GameStatus> {

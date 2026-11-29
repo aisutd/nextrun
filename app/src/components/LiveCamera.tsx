@@ -1,16 +1,25 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { manipulateAsync, SaveFormat } from "expo-image-manipulator";
 import Svg, { Circle, G, Line, Rect, Text as SvgText } from "react-native-svg";
-import { GameStatus, LiveEvent, liveFrame, LiveFrame, liveSave, liveStart } from "../lib/api";
+import { GameStatus, LiveEvent, liveFrame, LiveFrame, liveSave, liveStart, liveStop, uploadGame } from "../lib/api";
 import { BONES, DetectChips, LiveStats, who, ZONE_COLOR } from "./LiveShared";
 
-// Phone (iOS / Android, works in Expo Go): the back camera, photographed frame by frame and sent through every
-// backend model (players + pose, ball, rims, court, 2PT/3PT zones, ball holder), drawn live on top of the preview.
-// Expo Go cannot record video while grabbing frames, so the backend keeps the frames instead; when `active` turns
-// off the session is saved as a game (POST /live/save) and handed to `onSaved` for the full analysis.
-const SEND_LONG_SIDE = 960;
+// Phone (iOS / Android, works in Expo Go): the back camera, grabbed frame by frame and sent through every backend
+// model (players + pose, ball, rims, court, 2PT/3PT zones, ball holder), drawn live on top of the preview.
+//
+// Speed: frames come from a 720p camera session (not 12 MP photos), are sent without re-encoding when they are
+// small enough, and two frames are in flight at once so the phone grabs the next frame while the computer runs
+// the models on the last one. The boxes glide between answers instead of jumping.
+//
+// Saving: on iPhone the camera also records the real 30 fps video while it grabs frames; when `active` turns off
+// that video is uploaded for the full analysis. Android (Expo Go cannot record and grab frames together) and any
+// iPhone where recording fails fall back to the backend's copy of the frames (POST /live/save).
+const SEND_LONG_SIDE = 1280; // the backend scales frames to its model size itself
+const MIN_LONG_SIDE = 960; // smallest camera picture size worth sending
+const IN_FLIGHT = 2;
+const RECORD_VIDEO = Platform.OS === "ios";
 
 type Props = {
   active: boolean;
@@ -20,9 +29,23 @@ type Props = {
   onSaveError?: (message: string) => void;
 };
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// Smallest "WxH" picture size whose long side is at least MIN_LONG_SIDE (presets like "Photo" are skipped).
+function pickSize(sizes: string[]): string | undefined {
+  const parsed = sizes
+    .map((s) => ({ s, m: /^(\d+)x(\d+)$/.exec(s) }))
+    .filter((x) => x.m)
+    .map(({ s, m }) => ({ s, long: Math.max(+m![1], +m![2]) }))
+    .sort((a, b) => a.long - b.long);
+  return (parsed.find((p) => p.long >= MIN_LONG_SIDE) ?? parsed[parsed.length - 1])?.s;
+}
+
 export function LiveCamera({ active, accent, onSaved, onSaveError }: Props) {
   const cam = useRef<CameraView | null>(null),
     ready = useRef(false),
+    recording = useRef<Promise<{ uri: string } | undefined> | null>(null),
+    switching = useRef(false), // the effect is restarting in frames-only mode, not ending the session
     saved = useRef(onSaved),
     failed = useRef(onSaveError);
   saved.current = onSaved;
@@ -33,7 +56,13 @@ export function LiveCamera({ active, accent, onSaved, onSaveError }: Props) {
     [last, setLast] = useState<LiveFrame | null>(null),
     [fps, setFps] = useState(0),
     [toast, setToast] = useState<LiveEvent | null>(null),
+    [pictureSize, setPictureSize] = useState<string | undefined>(),
+    [videoOk, setVideoOk] = useState(RECORD_VIDEO),
+    [isRecording, setIsRecording] = useState(false),
+    // keeps the camera mounted after `active` turns off until the recording is finalised and uploaded
+    [phase, setPhase] = useState<"off" | "live" | "saving">("off"),
     seenShot = useRef("");
+  const videoMode = RECORD_VIDEO && videoOk;
   const game = last?.game ?? null;
   // newest shot; its verdict can flip (miss -> make) as later frames arrive, so the pop-up follows it
   const shot = game?.events.find((e) => e.type === "shot") ?? null;
@@ -52,56 +81,118 @@ export function LiveCamera({ active, accent, onSaved, onSaveError }: Props) {
 
   useEffect(() => {
     if (!active || !granted) return;
+    setPhase("live");
     let stop = false,
-      started = false;
+      started = false,
+      inflight = 0,
+      seq = 0,
+      shown = 0,
+      pictureFails = 0;
     const times: number[] = [];
     const t0 = Date.now();
-    let sent = 0;
+
+    // iPhone: record the real video alongside the frame grabs (muted, so no microphone permission is needed)
+    async function startRecording() {
+      if (!RECORD_VIDEO || !cam.current || recording.current) return;
+      await sleep(300); // let the video output finish configuring after camera-ready
+      if (stop || !cam.current) return;
+      try {
+        recording.current = cam.current.recordAsync({ maxDuration: 30 * 60, codec: "avc1" });
+        recording.current.catch((e) => {
+          console.warn(`[live] recording failed: ${(e as Error).message}`);
+          recording.current = null;
+          setIsRecording(false);
+        });
+        setIsRecording(true);
+        console.log("[live] recording video");
+      } catch (e) {
+        console.warn(`[live] could not start recording: ${(e as Error).message}`);
+        recording.current = null;
+      }
+    }
+
+    async function grab(): Promise<string> {
+      const pic = await cam.current!.takePictureAsync({ quality: 0.5, shutterSound: false });
+      const big = Math.max(pic.width, pic.height);
+      if (big <= SEND_LONG_SIDE) return pic.uri;
+      const resize = pic.width >= pic.height ? { width: SEND_LONG_SIDE } : { height: SEND_LONG_SIDE };
+      return (await manipulateAsync(pic.uri, [{ resize }], { compress: 0.6, format: SaveFormat.JPEG })).uri;
+    }
 
     async function loop() {
+      // onCameraReady does not always fire; after 2 s try anyway (takePictureAsync throws if it is not ready)
+      while (!stop && (!cam.current || (!ready.current && Date.now() - t0 < 2000))) await sleep(50);
+      if (stop) return;
+      // picture mode: switch the camera to a ~720p picture size before grabbing (12 MP photos take ~1 s each)
+      if (!videoMode && !pictureSize) {
+        try {
+          const size = pickSize(await cam.current!.getAvailablePictureSizesAsync());
+          if (size) {
+            console.log(`[live] picture size ${size}`);
+            setPictureSize(size);
+            await sleep(500); // the session reconfigures
+          }
+        } catch (e) {
+          console.warn(`[live] picture sizes unavailable: ${(e as Error).message}`);
+        }
+      }
+      await startRecording();
       while (!stop) {
-        // onCameraReady does not always fire; after 2 s try anyway (takePictureAsync throws if it is not ready)
-        if (!cam.current || (!ready.current && Date.now() - t0 < 2000)) {
-          await new Promise((r) => setTimeout(r, 100));
+        if (inflight >= IN_FLIGHT) {
+          await sleep(5);
           continue;
         }
-        let stage = "taking a photo";
+        let uri: string;
         try {
-          const pic = await cam.current.takePictureAsync({ quality: 0.6, shutterSound: false });
-          if (stop) break;
-          stage = "resizing the photo";
-          const big = Math.max(pic.width, pic.height);
-          const resize =
-            big > SEND_LONG_SIDE
-              ? [{ resize: pic.width >= pic.height ? { width: SEND_LONG_SIDE } : { height: SEND_LONG_SIDE } }]
-              : [];
-          const small = await manipulateAsync(pic.uri, resize, { compress: 0.7, format: SaveFormat.JPEG });
-          if (stop) break;
-          stage = "sending the frame";
-          const f = await liveFrame({ uri: small.uri });
-          if (stop) break;
-          if (!sent++) console.log(`[live] first frame analysed: ${f.width}x${f.height}, ${f.players.length} players`);
-          setLast(f);
-          const now = Date.now();
-          times.push(now);
-          while (times.length && now - times[0] > 3000) times.shift();
-          setFps(times.length / 3);
-          setErr("");
+          uri = await grab();
+          pictureFails = 0;
         } catch (e) {
           if (stop) break;
           const msg = (e as Error).message;
-          console.warn(`[live] ${stage} failed: ${msg}`); // shows in the Metro log on the computer
-          setErr(`Live detection stopped while ${stage}: ${msg}`);
-          await new Promise((r) => setTimeout(r, 1000));
+          console.warn(`[live] grabbing a frame failed: ${msg}`);
+          // iPhone: if frames cannot be grabbed while recording, give up the recording and keep live detection
+          if (videoMode && ++pictureFails >= 5) {
+            console.warn("[live] frames fail while recording; switching to frames only");
+            switching.current = true;
+            setVideoOk(false);
+            return; // the effect restarts in picture mode
+          }
+          setErr(`Live detection stopped while grabbing a frame: ${msg}`);
+          await sleep(300);
+          continue;
         }
+        if (stop) break;
+        const mine = ++seq;
+        inflight++;
+        liveFrame({ uri })
+          .then((f) => {
+            if (stop || mine < shown) return; // an older frame answered late: keep the newer one on screen
+            if (!shown) console.log(`[live] first frame analysed: ${f.width}x${f.height}, ${f.players.length} players`);
+            shown = mine;
+            setLast(f);
+            const now = Date.now();
+            times.push(now);
+            while (times.length && now - times[0] > 2000) times.shift();
+            setFps(times.length / 2);
+            setErr("");
+          })
+          .catch((e) => {
+            if (stop) return;
+            const msg = (e as Error).message;
+            console.warn(`[live] sending a frame failed: ${msg}`);
+            setErr(`Live detection stopped while sending a frame: ${msg}`);
+          })
+          .finally(() => {
+            inflight--;
+          });
       }
     }
 
     (async () => {
       try {
-        await liveStart(true);
+        await liveStart(true); // the backend keeps the frames too, in case the video recording fails
         started = true;
-        console.log("[live] session started");
+        console.log(`[live] session started (${videoMode ? "recording video" : "frames only"})`);
       } catch (e) {
         console.warn(`[live] starting the session failed: ${(e as Error).message}`);
         setErr(`${(e as Error).message}. Is the NextRun API running?`);
@@ -111,24 +202,56 @@ export function LiveCamera({ active, accent, onSaved, onSaveError }: Props) {
 
     return () => {
       stop = true;
-      setLast(null);
-      setFps(0);
       seenShot.current = "";
-      ready.current = false;
-      if (!started) return;
-      liveSave()
-        .then((g) => saved.current?.(g))
-        .catch((e) => failed.current?.((e as Error).message));
+      const rec = recording.current;
+      recording.current = null;
+      setIsRecording(false);
+      if (switching.current) {
+        switching.current = false;
+        if (rec) cam.current?.stopRecording();
+      } else {
+        // the session is over: save it
+        setPhase("saving");
+        save(rec, started).finally(() => {
+          ready.current = false;
+          setLast(null);
+          setFps(0);
+          setPhase("off");
+        });
+      }
     };
-  }, [active, granted]);
 
-  if (!active) return null;
+    async function save(rec: Promise<{ uri: string } | undefined> | null, wasStarted: boolean) {
+      if (rec) {
+        try {
+          cam.current?.stopRecording();
+          const v = await rec;
+          if (v?.uri) {
+            const name = `live-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.mov`;
+            console.log("[live] uploading the recorded video");
+            const g = await uploadGame({ uri: v.uri, name, mimeType: "video/quicktime" });
+            liveStop();
+            saved.current?.(g);
+            return;
+          }
+        } catch (e) {
+          console.warn(`[live] uploading the recording failed, saving the frames instead: ${(e as Error).message}`);
+        }
+      }
+      if (!wasStarted) return;
+      try {
+        saved.current?.(await liveSave());
+      } catch (e) {
+        failed.current?.((e as Error).message);
+      }
+    }
+  }, [active, granted, videoOk]);
+
+  if (!active && phase === "off") return null;
   if (!granted) {
     return (
       <View style={[styles.box, { borderColor: accent, marginBottom: 12 }]}>
-        <Text style={{ color: accent, marginBottom: 10 }}>
-          NextRun needs the camera to track the game live.
-        </Text>
+        <Text style={{ color: accent, marginBottom: 10 }}>NextRun needs the camera to track the game live.</Text>
         {permission && !permission.canAskAgain ? (
           <Text style={{ color: "#888", fontSize: 12 }}>
             Camera access is turned off. Turn it on for Expo Go in your phone's Settings, then come back.
@@ -151,6 +274,11 @@ export function LiveCamera({ active, accent, onSaved, onSaveError }: Props) {
           style={StyleSheet.absoluteFill}
           facing="back"
           animateShutter={false}
+          mode={videoMode ? "video" : "picture"}
+          mute
+          videoQuality="720p"
+          videoBitrate={6_000_000}
+          pictureSize={videoMode ? undefined : pictureSize}
           onCameraReady={() => {
             ready.current = true;
             console.log("[live] camera ready");
@@ -160,9 +288,11 @@ export function LiveCamera({ active, accent, onSaved, onSaveError }: Props) {
             setErr(`Camera unavailable: ${e.message}`);
           }}
         />
-        {last && <Overlay f={last} accent={accent} />}
+        {last && <SmoothOverlay f={last} accent={accent} />}
         <Text style={[styles.pill, { top: 10, left: 10, color: "#ef4444" }]}>
-          ● LIVE · {fps.toFixed(1)} fps{last ? ` · ${last.ms} ms` : ""}
+          {phase === "saving"
+            ? "Saving the video…"
+            : `● ${isRecording ? "REC" : "LIVE"} · ${fps.toFixed(1)} fps${last ? ` · ${last.ms} ms` : ""}`}
         </Text>
         {game && (
           <Text style={[styles.pill, { top: 10, right: 10, color: "#fff" }]}>
@@ -184,8 +314,67 @@ export function LiveCamera({ active, accent, onSaved, onSaveError }: Props) {
   );
 }
 
-// Boxes, skeletons, hoops and the ball, in the frame's own pixel coordinates (the SVG stretches to the preview).
-function Overlay({ f, accent }: { f: LiveFrame; accent: string }) {
+// --- smooth overlay -------------------------------------------------------------------------------------------
+// Answers arrive several times a second; drawing each one as it lands makes the boxes jump. Instead every player
+// (by track id), the ball and the hoops slide from where they are drawn now to the new answer over about one
+// answer interval, redrawn at ~30 fps.
+type Box = [number, number, number, number];
+type Pose = { bbox: Box; kp?: [number, number, number][] };
+type Shown = { players: Map<number, Pose>; ball: [number, number] | null };
+
+const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
+const lerpBox = (a: Box, b: Box, k: number): Box => [lerp(a[0], b[0], k), lerp(a[1], b[1], k), lerp(a[2], b[2], k), lerp(a[3], b[3], k)];
+
+function SmoothOverlay({ f, accent }: { f: LiveFrame; accent: string }) {
+  const [, tick] = useState(0);
+  const anim = useRef<{ from: Shown; to: LiveFrame; t0: number; dur: number; lastArrival: number } | null>(null);
+  const shownNow = useRef<Shown>({ players: new Map(), ball: null });
+
+  // a new answer: start sliding from what is on screen right now
+  if (anim.current?.to !== f) {
+    const now = Date.now();
+    const prev = anim.current;
+    const gap = prev ? now - prev.lastArrival : 150;
+    const dur = Math.min(350, Math.max(60, prev ? 0.7 * prev.dur + 0.3 * gap : gap));
+    anim.current = { from: shownNow.current, to: f, t0: now, dur, lastArrival: now };
+  }
+
+  useEffect(() => {
+    let id = 0,
+      odd = false;
+    const step = () => {
+      odd = !odd;
+      if (odd) tick((n) => n + 1); // every other display frame: ~30 fps is smooth and keeps the JS thread free
+      const a = anim.current;
+      if (a && Date.now() - a.t0 < a.dur + 50) id = requestAnimationFrame(step);
+      else id = 0;
+    };
+    id = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(id);
+  }, [f]);
+
+  const a = anim.current!;
+  const k = Math.min(1, (Date.now() - a.t0) / a.dur);
+  const ease = 1 - (1 - k) * (1 - k);
+  const players = new Map<number, Pose>();
+  for (const p of f.players) {
+    const from = a.from.players.get(p.track_id);
+    const kp = p.keypoints;
+    players.set(p.track_id, {
+      bbox: from ? lerpBox(from.bbox, p.bbox, ease) : p.bbox,
+      kp:
+        kp && from?.kp && from.kp.length === kp.length
+          ? kp.map((pt, i) => [lerp(from.kp![i][0], pt[0], ease), lerp(from.kp![i][1], pt[1], ease), pt[2]] as [number, number, number])
+          : kp,
+    });
+  }
+  const ball: [number, number] | null = f.ball
+    ? a.from.ball
+      ? [lerp(a.from.ball[0], f.ball.xy[0], ease), lerp(a.from.ball[1], f.ball.xy[1], ease)]
+      : f.ball.xy
+    : null;
+  shownNow.current = { players, ball };
+
   const u = f.width / 640; // line widths scale with the frame
   return (
     <Svg style={StyleSheet.absoluteFill} viewBox={`0 0 ${f.width} ${f.height}`} preserveAspectRatio="none">
@@ -199,9 +388,10 @@ function Overlay({ f, accent }: { f: LiveFrame; accent: string }) {
         );
       })}
       {f.players.map((p) => {
-        const [x1, y1, x2, y2] = p.bbox;
+        const s = players.get(p.track_id)!;
+        const [x1, y1, x2, y2] = s.bbox;
         const col = p.has_ball ? accent : (p.zone && ZONE_COLOR[p.zone]) || "#e5e7eb";
-        const k = p.keypoints;
+        const k = s.kp;
         return (
           <G key={`p${p.track_id}`}>
             {k &&
@@ -218,8 +408,8 @@ function Overlay({ f, accent }: { f: LiveFrame; accent: string }) {
       {f.ball_candidates.map((b, i) => (
         <Circle key={`c${i}`} cx={b.xy[0]} cy={b.xy[1]} r={Math.max(4 * u, b.r)} fill="none" stroke="#facc15" strokeOpacity={0.4} strokeWidth={u} />
       ))}
-      {f.ball && (
-        <Circle cx={f.ball.xy[0]} cy={f.ball.xy[1]} r={Math.max(6 * u, (f.ball.r ?? 6) + 3 * u)} fill="none" stroke="#facc15" strokeWidth={3 * u} />
+      {f.ball && ball && (
+        <Circle cx={ball[0]} cy={ball[1]} r={Math.max(6 * u, (f.ball.r ?? 6) + 3 * u)} fill="none" stroke="#facc15" strokeWidth={3 * u} />
       )}
     </Svg>
   );
