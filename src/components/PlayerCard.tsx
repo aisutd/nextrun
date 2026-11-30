@@ -217,12 +217,12 @@ const styles = StyleSheet.create({
   },
   ratingBlock: {
     position: 'absolute',
-    left: '6.8%',
+    left: '3.275%',
     top: '4.85%',
-    width: '17.95%',
+    width: '25%',
     height: '14.7%',
     alignItems: 'center',
-  },
+},
   rating: {
     width: '100%',
     height: '68%',
