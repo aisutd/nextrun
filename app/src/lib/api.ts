@@ -239,7 +239,7 @@ export type LiveFrame = {
   model_fps: number;
   court: { method: string; conf: number; usable: boolean } | null;
   players: LivePlayer[];
-  ball: { xy: [number, number]; holder: number | null; r?: number; conf?: number } | null;
+  ball: { xy: [number, number]; holder: number | null; r?: number; conf?: number; predicted?: boolean } | null; // predicted: not seen in this frame, kept on screen by the live tracker
   ball_candidates: { xy: [number, number]; r: number; conf: number }[];
   rims: { bbox: [number, number, number, number]; conf: number; hoop?: string | null; agrees_with_court?: boolean }[];
   game: LiveGame | null;

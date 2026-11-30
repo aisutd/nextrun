@@ -89,6 +89,9 @@ export function LiveCamera({ active, accent, onSaved, onSaveError }: Props) {
       shown = 0,
       pictureFails = 0;
     const times: number[] = [];
+    // the recorded video keeps the orientation the phone had when recording started; the grabbed frames follow the
+    // phone. If it was turned for most of the session, the video is sideways, so the frames are saved instead.
+    const orient = { first: null as boolean | null, same: 0, turned: 0 };
     const t0 = Date.now();
 
     // iPhone: record the real video alongside the frame grabs (muted, so no microphone permission is needed)
@@ -169,6 +172,10 @@ export function LiveCamera({ active, accent, onSaved, onSaveError }: Props) {
             if (stop || mine < shown) return; // an older frame answered late: keep the newer one on screen
             if (!shown) console.log(`[live] first frame analysed: ${f.width}x${f.height}, ${f.players.length} players`);
             shown = mine;
+            const wide = f.width > f.height;
+            if (orient.first === null) orient.first = wide;
+            if (wide === orient.first) orient.same++;
+            else orient.turned++;
             setLast(f);
             const now = Date.now();
             times.push(now);
@@ -212,7 +219,7 @@ export function LiveCamera({ active, accent, onSaved, onSaveError }: Props) {
       } else {
         // the session is over: save it
         setPhase("saving");
-        save(rec, started).finally(() => {
+        save(rec, started, orient.turned > orient.same).finally(() => {
           ready.current = false;
           setLast(null);
           setFps(0);
@@ -221,8 +228,12 @@ export function LiveCamera({ active, accent, onSaved, onSaveError }: Props) {
       }
     };
 
-    async function save(rec: Promise<{ uri: string } | undefined> | null, wasStarted: boolean) {
-      if (rec) {
+    async function save(rec: Promise<{ uri: string } | undefined> | null, wasStarted: boolean, turned: boolean) {
+      if (rec && turned) {
+        console.log("[live] the phone was turned after recording started: saving the frames instead of the video");
+        cam.current?.stopRecording();
+        rec.catch(() => {});
+      } else if (rec) {
         try {
           cam.current?.stopRecording();
           const v = await rec;
