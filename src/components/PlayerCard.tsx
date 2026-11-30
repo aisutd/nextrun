@@ -108,7 +108,7 @@ export function PlayerCard({
       <View pointerEvents="none" style={styles.textLayer}>
         {!back && <>
         {schoolLogo && <Image source={schoolLogo} resizeMode="contain" style={{position:'absolute',right:'9%',top:'5%',width:'15%',height:'10%'}}/>}
-        <View style={{position:'absolute',right:'8%',top:'19%',gap:4}}>{badges.slice(0,3).map(b=><TitleBadge key={b.name} name={b.name} rank={b.rank} size={Math.max(18,width*0.10)}/>)}</View>
+        <View style={{position:'absolute',left:'74.5%',top:'24.5%',width:'17%',height:'39%',justifyContent:'space-around',alignItems:'center'}}>{badges.slice(0,3).map(b=><TitleBadge key={b.name} name={b.name} rank={b.rank} size={width*0.12}/>)}</View>
         <View style={styles.ratingBlock}>
           <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.rating,{fontFamily:font,fontSize:width*0.18,lineHeight:width*0.24}]}>
             {rating}
@@ -217,7 +217,7 @@ const styles = StyleSheet.create({
   },
   ratingBlock: {
     position: 'absolute',
-    left: '3.275%',
+    left: '6%',
     top: '4.85%',
     width: '25%',
     height: '18%',
@@ -246,10 +246,10 @@ const styles = StyleSheet.create({
   },
   nameBlock: {
     position: 'absolute',
-    left: '11.3%',
-    top: '73.8%',
-    width: '77.4%',
-    height: '7.1%',
+    left: '32%',
+    top: '71%',
+    width: '57%',
+    height: '9%',
     alignItems: 'center',
     justifyContent: 'center',
   },
