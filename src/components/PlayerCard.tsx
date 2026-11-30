@@ -217,7 +217,7 @@ const styles = StyleSheet.create({
   },
   ratingBlock: {
     position: 'absolute',
-    left: '8%',
+    left: '8.2%',
     top: '3.85%',
     width: '25%',
     height: '18%',
