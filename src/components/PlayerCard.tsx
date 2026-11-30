@@ -1,12 +1,148 @@
-import React, { useState } from "react";
-import { Image, View, Pressable } from "react-native";
-import { useApp } from "../state/AppContext";
-import { T, Art, Row } from "./ui";
-import { assets } from "../theme/assets";
-import design from "../data/design.json";
-import { nrEval } from "../state/progression";
-import { nrAvg } from "../state/mastery";
-import type { CardOptions } from "../state/types";
+import React, {useEffect, useRef, useState} from 'react';
+import {Animated, Easing, Pressable, ImageSourcePropType} from 'react-native';
+import {LinearGradient} from 'expo-linear-gradient';
+import {DEFAULT_APPEARANCE, FINISHES, safeFinish, safeTier, validColor, type Appearance, type PlayerCardTier} from '../cards/options';
+export type {PlayerCardTier} from '../cards/options';
+import {
+  Image,
+  StyleProp,
+  StyleSheet,
+  Text,
+  View,
+  ViewStyle,
+} from 'react-native';
+import {T} from './ui';
+import {assets} from '../theme/assets';
+import {CardPhotoSlot} from './cardPhoto/CardPhotoSlot';
+import type {CardPhoto} from '../types/cardPhoto';
+
+
+
+export type PlayerCardStats = {
+  pts: number | string;
+  reb: number | string;
+  ast: number | string;
+  threePoint: number | string;
+  fieldGoal: number | string;
+};
+
+export type PlayerCardProps = {
+  tier: PlayerCardTier;
+  photo?: CardPhoto | null;
+  rating: number | string;
+  position: string;
+  name: string;
+  stats: PlayerCardStats;
+  style?: StyleProp<ViewStyle>;
+  peak?: number;
+  appearance?: Appearance;
+  badges?: {name:string;rank?:number}[];
+  schoolLogo?: ImageSourcePropType;
+  interactive?: boolean;
+};
+
+const CARD_ART = {
+  standard: {
+    background: require('../assets/player-cards/standard-background.png'),
+    frame: require('../assets/player-cards/standard-frame.png'),
+  },
+  club: {
+    background: require('../assets/player-cards/club-background.png'),
+    frame: require('../assets/player-cards/club-frame.png'),
+  },
+  elite: {
+    background: require('../assets/player-cards/elite-background.png'),
+    frame: require('../assets/player-cards/elite-frame.png'),
+  },
+  legacy: {
+    background: require('../assets/player-cards/legacy-background.png'),
+    frame: require('../assets/player-cards/legacy-frame.png'),
+  },
+} as const;
+
+const STAT_ITEMS: Array<{key: keyof PlayerCardStats; label: string}> = [
+  {key: 'pts', label: 'PPG'},
+  {key: 'reb', label: 'RPG'},
+  {key: 'ast', label: 'APG'},
+  {key: 'threePoint', label: '3PT%'},
+  {key:'fieldGoal',label:'FG%'},
+];
+
+export function PlayerCard({
+  tier,
+  photo,
+  rating,
+  position,
+  name,
+  stats,
+  style, peak=55, appearance=DEFAULT_APPEARANCE, badges=[], schoolLogo, interactive=true,
+}: PlayerCardProps) {
+  const selected = safeTier(tier,peak);
+  const art = CARD_ART[selected];
+  const finish = safeFinish(appearance.finish,peak);
+  const [back,setBack] = useState(false);
+  const [width,setWidth] = useState(290);
+  const sweep = useRef(new Animated.Value(0)).current;
+  useEffect(()=>{
+    if (!appearance.shine || finish==='standard' || width<120) return;
+    const animation=Animated.loop(Animated.timing(sweep,{toValue:1,duration:4200,easing:Easing.linear,useNativeDriver:true}));
+    animation.start(); return ()=>{animation.stop();sweep.setValue(0);};
+  },[appearance.shine,finish,width,sweep]);
+  const font = {standard:'Rajdhani-700',club:'Orbitron-800',elite:'Oswald-700',legacy:'PlayfairDisplay-800'}[selected];
+  const color = appearance.color && validColor(appearance.color) ? appearance.color : null;
+
+
+  return (
+    <Pressable disabled={!interactive} accessibilityRole="button" accessibilityLabel={back?"Show card front":"Show card statistics"} onPress={()=>setBack(v=>!v)} onLayout={e=>setWidth(e.nativeEvent.layout.width)} style={[styles.card, style]}>
+      <Image source={art.background} resizeMode="stretch" style={styles.fullLayer} />
+
+      {color && <View pointerEvents="none" style={[styles.fullLayer,{backgroundColor:color,opacity:0.32}]} />}
+      {!back && <View style={styles.playerPhoto}>
+        <CardPhotoSlot photo={photo} fallbackPhoto={assets["avatar-dark"]} />
+      </View>}
+
+      <Image source={art.frame} resizeMode="stretch" style={styles.fullLayer} />
+
+      {finish!=='standard' && <LinearGradient pointerEvents="none" colors={[...FINISHES[finish].colors] as [string,string,...string[]]} start={{x:0,y:0}} end={{x:1,y:1}} style={{position:'absolute',left:'12%',right:'12%',top:'81%',height:4,borderRadius:2}} />}
+      {appearance.shine && finish!=='standard' && width>=120 && <Animated.View pointerEvents="none" style={{position:'absolute',top:0,bottom:0,width:45,opacity:0.22,transform:[{translateX:sweep.interpolate({inputRange:[0,1],outputRange:[-70,width+70]})},{skewX:'-15deg'}]}}><LinearGradient colors={['transparent','#ffffff','transparent']} start={{x:0,y:0}} end={{x:1,y:0}} style={StyleSheet.absoluteFill}/></Animated.View>}
+      <View pointerEvents="none" style={styles.textLayer}>
+        {!back && <>
+        {schoolLogo && <Image source={schoolLogo} resizeMode="contain" style={{position:'absolute',right:'9%',top:'5%',width:'15%',height:'10%'}}/>}
+        <View style={{position:'absolute',right:'8%',top:'19%',gap:4}}>{badges.slice(0,3).map(b=><TitleBadge key={b.name} name={b.name} rank={b.rank} size={Math.max(18,width*0.10)}/>)}</View>
+        <View style={styles.ratingBlock}>
+          <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.rating,{fontFamily:font,fontSize:width*0.18,lineHeight:width*0.20}]}>
+            {rating}
+          </Text>
+          <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.position,{fontSize:width*.065,lineHeight:width*.075}]}>
+            {position.toUpperCase()}
+          </Text>
+        </View>
+
+        <View style={styles.nameBlock}>
+          <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.name,{fontFamily:font,fontSize:width*0.105,lineHeight:width*0.12}]}>
+            {name.toUpperCase()}
+          </Text>
+        </View>
+
+        </>}
+        {back && <View style={{position:"absolute",left:"12%",right:"12%",top:"15%",bottom:"14%",backgroundColor:"rgba(0,0,0,.8)",borderRadius:12,padding:10,justifyContent:"space-evenly"}}><Text numberOfLines={1} style={{color:"white",fontFamily:font,textAlign:"center",fontSize:width*.07}}>{name.toUpperCase()} · {rating} OVR</Text>{STAT_ITEMS.map(item=><View key={item.key} style={{flexDirection:"row",justifyContent:"space-between",alignItems:"center"}}><Text style={{color:"#ddd",fontWeight:"800"}}>{item.label}</Text><Text style={{color:"white",fontSize:width*.075,fontWeight:"900"}}>{stats[item.key]}</Text></View>)}</View>}
+        {!back && <View style={styles.statsRow}>
+          {STAT_ITEMS.map(item => (
+            <View key={item.key} style={styles.stat}>
+              <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.statLabel,{fontSize:width*.038,lineHeight:width*.05}]}>
+                {item.label}
+              </Text>
+              <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.statValue,{fontSize:width*.058,lineHeight:width*.07}]}>
+                {stats[item.key]}
+              </Text>
+            </View>
+          ))}
+        </View>}
+      </View>
+    </Pressable>
+  );
+}
+
 export function TitleBadge({
   name,
   size = 46,
@@ -57,298 +193,102 @@ export function TitleBadge({
     </View>
   );
 }
-export function PlayerCard({
-  options,
-  mini = false,
-  forceFront = false,
-  flipped,
-  onFlip,
-}: {
-  flipped?: boolean;
-  onFlip?: () => void;
-  options?: CardOptions;
-  mini?: boolean;
-  forceFront?: boolean;
-}) {
-  const { data, title, overall } = useApp(),
-    [localFlip, setFlip] = useState(false),
-    flip = flipped ?? localFlip,
-    c = options || {
-      ...data.card,
-      shape: "Standard",
-      style: "Orange",
-      font: "Montserrat",
-      name: data.handle,
-      num: "24",
-      pos: data.position || "PG",
-      image: "",
-    },
-    sh =
-      design.shapes[c.shape as keyof typeof design.shapes] ||
-      design.shapes.Standard,
-    nm = c.name || data.handle || "@playerone",
-    avg = nrAvg(data.games),
-    font =
-      c.font === "Montserrat"
-        ? "Montserrat-Italic-800"
-        : c.font === "Inter"
-          ? "Inter-600"
-          : c.font === "JetBrains Mono"
-            ? "JetBrainsMono-500"
-            : c.font.replace(/ /g, "") +
-              (c.font === "Russo One"
-                ? "-400"
-                : c.font === "Bebas Neue"
-                  ? "-400"
-                  : "-700");
-  const stats: [
-    [string | number, string],
-    [string | number, string],
-    [string | number, string],
-    [string | number, string],
-    [string | number, string],
-    [string | number, string],
-  ] = [
-    [avg?.fg != null ? avg.fg.toFixed(1) + "%" : "—", "FG"],
-    [avg?.tp != null ? avg.tp.toFixed(1) + "%" : "—", "3PT"],
-    [nrEval(data.games).tot.mvp, "MVP"],
-    [avg?.ppg != null ? avg.ppg.toFixed(1) : "—", "PPG"],
-    [avg?.apg != null ? avg.apg.toFixed(1) : "—", "APG"],
-    [avg?.rpg != null ? avg.rpg.toFixed(1) : "—", "RPG"],
-  ];
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={
-        flip ? "Show front of player card" : "Show player card stats"
-      }
-      onPress={() => {
-        if (!forceFront) {
-          if (onFlip) onFlip();
-          else setFlip(!flip);
-        }
-      }}
-      style={{
-        width: mini ? 78 : 224,
-        height: mini ? 108 : 310,
-        alignSelf: "center",
-        marginBottom: mini ? 0 : 14,
-      }}
-    >
-      <View
-        style={{
-          width: 224,
-          height: 310,
-          transform: mini
-            ? [{ scale: 0.348 }, { translateX: -210 }, { translateY: -290 }]
-            : [],
-        }}
-      >
-        <Image
-          source={
-            assets[`card-${c.style}-${c.shape}-${c.pat}`] ||
-            assets["card-Orange-Standard-Hex"]
-          }
-          style={{ position: "absolute", width: 224, height: 310 }}
-        />
-        {!flip || forceFront ? (
-          <>
-            {c.image ? (
-              <Image
-                source={{ uri: c.image }}
-                resizeMode="cover"
-                style={{
-                  position: "absolute",
-                  top: 15,
-                  left: 18,
-                  width: 188,
-                  height: 260,
-                  borderRadius: c.shape === "Rounded" ? 32 : 0,
-                }}
-              />
-            ) : (
-              <Art
-                name="avatar"
-                resizeMode="contain"
-                style={{
-                  position: "absolute",
-                  left: 10,
-                  bottom: 34,
-                  width: 210,
-                  height: 210,
-                }}
-              />
-            )}
-            <View style={{ position: "absolute", left: sh.ip, top: sh.it }}>
-              <T
-                style={{
-                  fontFamily: font,
-                  fontSize: 58,
-                  lineHeight: 58 * 0.9,
-                  letterSpacing: -2.32,
-                  color: "#fff",
-                  textShadowColor: "rgba(0,0,0,.4)",
-                  textShadowOffset: { width: 0, height: 3 },
-                  textShadowRadius: 1,
-                }}
-              >
-                {overall}
-              </T>
-              <T
-                style={{
-                  fontFamily: "JetBrainsMono-500",
-                  fontSize: 11,
-                  letterSpacing: 0.88,
-                  backgroundColor: "rgba(10,10,12,.86)",
-                  borderLeftWidth: 3,
-                  borderLeftColor: c.c1,
-                  color: "#fff",
-                  paddingVertical: 3,
-                  paddingHorizontal: 8,
-                  alignSelf: "flex-start",
-                  marginTop: 5,
-                }}
-              >
-                {c.pos || "PG"}
-              </T>
-            </View>
-            <View
-              style={{ position: "absolute", right: sh.ip, bottom: sh.ib + 66 }}
-            >
-              {data.games.length ? (
-                <TitleBadge name="allstar" size={36} />
-              ) : (
-                <Image
-                  source={assets.crest}
-                  style={{ width: 36, height: 36 }}
-                />
-              )}
-            </View>
-            <View
-              style={{
-                position: "absolute",
-                left: sh.ip,
-                right: sh.ip,
-                bottom: sh.ib,
-                alignItems: sh.al === "c" ? "center" : "flex-end",
-                gap: 3,
-              }}
-            >
-              <T
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                style={{
-                  fontFamily: "JetBrainsMono-500",
-                  fontSize: 10,
-                  color: "#fff",
-                  letterSpacing: 1.2,
-                  paddingVertical: 4,
-                  paddingHorizontal: 9,
-                  backgroundColor: "rgba(10,10,12,.82)",
-                }}
-              >
-                #{c.num || "24"} · {title}
-              </T>
-              <T
-                adjustsFontSizeToFit
-                numberOfLines={1}
-                minimumFontScale={0.3}
-                style={{
-                  fontFamily: font,
-                  fontSize: 26,
-                  lineHeight: 28.6,
-                  color: "#fff",
-                  letterSpacing: 0.52,
-                  paddingHorizontal: 11,
-                  paddingTop: 3,
-                  paddingBottom: 4,
-                  borderBottomWidth: 3,
-                  borderBottomColor: c.c1,
-                  backgroundColor: "rgba(6,6,8,.92)",
-                  textTransform: "uppercase",
-                }}
-              >
-                {nm}
-              </T>
-            </View>
-          </>
-        ) : (
-          <View
-            style={{
-              position: "absolute",
-              left: sh.ip,
-              right: sh.ip,
-              top: sh.it,
-              bottom: sh.ib,
-              justifyContent: "center",
-              gap: 8,
-            }}
-          >
-            <T
-              style={{
-                color: "#fff",
-                fontFamily: "JetBrainsMono-500",
-                fontSize: 8,
-                letterSpacing: 1.6,
-                textAlign: "center",
-              }}
-            >
-              NEXTRUN · CAREER
-            </T>
-            <T
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              style={{
-                fontFamily: font,
-                fontSize: 22,
-                color: "#fff",
-                textTransform: "uppercase",
-                backgroundColor: "#060608",
-                padding: 5,
-                borderBottomWidth: 3,
-                borderBottomColor: c.c1,
-              }}
-            >
-              {nm}
-            </T>
-            <View className="flex-row flex-wrap gap-1.5">
-              {stats.map(([v, k]) => (
-                <View
-                  key={k}
-                  style={{
-                    width: "47%",
-                    backgroundColor: "rgba(6,6,8,.72)",
-                    borderLeftWidth: 3,
-                    borderLeftColor: c.c1,
-                    paddingVertical: 6,
-                    paddingHorizontal: 8,
-                  }}
-                >
-                  <T style={{ fontFamily: font, fontSize: 19, color: "#fff" }}>
-                    {v}
-                  </T>
-                  <T
-                    style={{
-                      fontFamily: "JetBrainsMono-500",
-                      fontSize: 8,
-                      letterSpacing: 1.12,
-                      color: "#fff",
-                    }}
-                  >
-                    {k}
-                  </T>
-                </View>
-              ))}
-            </View>
-          </View>
-        )}
-        {c.frame !== "None" && (
-          <Image
-            source={assets[`card-frame-${c.shape}-${c.frame}`]}
-            style={{ position: "absolute", width: 224, height: 310 }}
-          />
-        )}
-      </View>
-    </Pressable>
-  );
-}
+
+const styles = StyleSheet.create({
+  card: {
+    width: '100%',
+    aspectRatio: 1060 / 1484,
+    overflow: 'hidden',
+  },
+  fullLayer: {
+    ...StyleSheet.absoluteFillObject,
+    width: '100%',
+    height: '100%',
+  },
+  playerPhoto: {
+    position: 'absolute',
+    left: '14.15%',
+    top: '11.46%',
+    width: '71.7%',
+    height: '62%',
+  },
+  textLayer: {
+    ...StyleSheet.absoluteFillObject,
+  },
+  ratingBlock: {
+    position: 'absolute',
+    left: '6.8%',
+    top: '4.85%',
+    width: '17.95%',
+    height: '14.7%',
+    alignItems: 'center',
+  },
+  rating: {
+    width: '100%',
+    height: '68%',
+    color: '#FFFFFF',
+    fontSize: 54,
+    lineHeight: 58,
+    fontWeight: '900',
+    textAlign: 'center',
+    textShadowColor: '#000000',
+    textShadowOffset: {width: 0, height: 2},
+    textShadowRadius: 4,
+  },
+  position: {
+    width: '100%',
+    height: '32%',
+    color: '#FFFFFF',
+    fontSize: 20,
+    lineHeight: 23,
+    fontWeight: '900',
+    textAlign: 'center',
+  },
+  nameBlock: {
+    position: 'absolute',
+    left: '11.3%',
+    top: '73.8%',
+    width: '77.4%',
+    height: '7.1%',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  name: {
+    width: '100%',
+    color: '#FFFFFF',
+    fontSize: 34,
+    lineHeight: 38,
+    fontWeight: '900',
+    fontStyle: 'italic',
+    textAlign: 'center',
+    textShadowColor: '#000000',
+    textShadowOffset: {width: 0, height: 2},
+    textShadowRadius: 4,
+  },
+  statsRow: {
+    position: 'absolute',
+    left: '11.3%',
+    top: '83.9%',
+    width: '77.4%',
+    height: '8.1%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-around',
+  },
+  stat: {
+    width: '19%',
+    alignItems: 'center',
+  },
+  statLabel: {
+    color: '#D4D7DC',
+    fontSize: 13,
+    lineHeight: 16,
+    fontWeight: '800',
+  },
+  statValue: {
+    color: '#FFFFFF',
+    fontSize: 22,
+    lineHeight: 26,
+    fontWeight: '900',
+  },
+});

@@ -1,31 +1,20 @@
 import React, { useState } from "react";
-import { View, ScrollView, Pressable, Image } from "react-native";
-import * as ImagePicker from "expo-image-picker";
+import { View, Platform, Pressable, TextInput, Switch, ScrollView } from "react-native";
 import { useApp, heightLabel, weightLabel } from "../state/AppContext";
 import { keepImage } from "../state/storage";
-import {
-  Art,
-  Button,
-  Card,
-  Chips,
-  Chip,
-  IconButton,
-  Input,
-  Row,
-  Section,
-  Stats,
-  T,
-  Toggle,
-} from "../components/ui";
-import { PlayerCard, TitleBadge } from "../components/PlayerCard";
+import { Art, Button, Card, Chip, IconButton, Row, Section, Stats, T, Chips } from "../components/ui";
+import { PlayerCard, TitleBadge, type PlayerCardTier } from "../components/PlayerCard";
+import { ProfilePlayerCard, usePlayerCardProps } from "../components/ProfilePlayerCard";
+import { PhotoEditFlow } from "../components/cardPhoto/PhotoEditFlow";
 import { nrEval, NR_TRACKS } from "../state/progression";
-import { accent } from "../theme/tokens";
-import design from "../data/design.json";
-import type { CardOptions } from "../state/types";
+import { CARD_TIERS, CARD_MIN, FINISHES, PRESETS, DEFAULT_APPEARANCE, safeTier, safeFinish, validColor, type Finish } from "../cards/options";
+import universities from "../data/universities.json";
+import { assets } from "../theme/assets";
+import { LinearGradient } from "expo-linear-gradient";
+import type { CardPhoto } from "../types/cardPhoto";
 export function Profile() {
   const { data, go, setEditing, setHistoryTab, title } = useApp(),
-    ev = nrEval(data.games),
-    [flipped, setFlipped] = useState(false);
+    ev = nrEval(data.games);
   return (
     <>
       <Row style={{ justifyContent: "space-between" }}>
@@ -58,16 +47,11 @@ export function Profile() {
             height: undefined,
           }}
         />
-        <PlayerCard
-          options={data.card.useCustom ? data.card : undefined}
-          flipped={flipped}
-          onFlip={() => setFlipped((f) => !f)}
-        />
+        <ProfilePlayerCard />
       </View>
-      <Button onPress={() => setFlipped((f) => !f)}>Flip card</Button>
       <Button onPress={() => go("history")}>History &amp; NBA Mastery</Button>
       <Button primary onPress={() => go("cardBuilder")}>
-        Build a custom card
+        Customize player card
       </Button>
       <Section>Body &amp; position</Section>
       <Card>
@@ -170,143 +154,51 @@ export function Profile() {
   );
 }
 export function CardBuilder() {
-  const { data, setData, go, colors } = useApp(),
-    [error, setError] = useState("");
-  const c = data.card,
-    patch = (p: Partial<CardOptions>) =>
-      setData((d) => ({ ...d, card: { ...d.card, ...p } }));
-  async function photo() {
-    try {
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ["images"],
-        quality: 1,
-      });
-      if (!result.canceled)
-        patch({ image: await keepImage(result.assets[0].uri) });
-    } catch {
-      setError("Could not open your photos. Try again.");
-    }
+  const { data, setData, go } = useApp();
+  const props = usePlayerCardProps();
+  const [tier, setTier] = useState<PlayerCardTier>(props.tier);
+  const peak = props.peak ?? 55;
+  const [appearance,setAppearance] = useState(props.appearance ?? DEFAULT_APPEARANCE);
+  const [hex,setHex] = useState(appearance.color ?? '');
+  const [school,setSchool] = useState(data.universityId ?? data.club?.uid ?? '');
+  const [photo, setPhoto] = useState<CardPhoto | null>(props.photo ?? null);
+  const [editing, setEditing] = useState(false);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  async function durable(uri: string) {
+    if (Platform.OS !== "web") return keepImage(uri);
+    if (uri.startsWith("data:")) return uri;
+    const blob = await (await fetch(uri)).blob();
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
   }
-  const options = (title: string, arr: string[], key: keyof CardOptions) => (
-    <Card>
-      <T kind="h3" style={{ marginBottom: 10 }}>
-        {title}
-      </T>
-      <Chips
-        options={arr}
-        value={String(c[key])}
-        onChange={(v) => patch({ [key]: v })}
-      />
-    </Card>
-  );
-  return (
-    <>
-      <Row style={{ marginBottom: 10 }}>
-        <Button
-          style={{ width: 40, padding: 8, margin: 0 }}
-          onPress={() => go("profile")}
-        >
-          ‹
-        </Button>
-        <T kind="h2">Custom card</T>
-      </Row>
-      <PlayerCard options={c} />
-      <T kind="mono" style={{ textAlign: "center", marginBottom: 12 }}>
-        Tap the card to flip
-      </T>
-      <Button primary onPress={photo}>
-        {c.image ? "Change selfie" : "Upload selfie"}
-      </Button>
-      {error && <T style={{ color: "#ef4444" }}>{error}</T>}
-      <Card>
-        <T kind="h3">Identity</T>
-        <Input
-          placeholder="Player name"
-          value={c.name}
-          maxLength={18}
-          onChangeText={(v) => patch({ name: v })}
-          style={{ marginTop: 10 }}
-        />
-        <Row>
-          <View style={{ flex: 1 }}>
-            <Input
-              placeholder="#"
-              value={c.num}
-              maxLength={2}
-              keyboardType="number-pad"
-              onChangeText={(v) => patch({ num: v.replace(/\D/g, "") })}
-            />
-          </View>
-          <Chips
-            options={["PG", "SG", "SF", "PF", "C"]}
-            value={c.pos}
-            onChange={(v) => patch({ pos: v })}
-          />
-        </Row>
-      </Card>
-      <Card>
-        <T kind="h3" style={{ marginBottom: 10 }}>
-          Series
-        </T>
-        <Chips
-          options={design.styles.map((s) => String(s[0]))}
-          value={c.style}
-          onChange={(v) => {
-            const s = design.styles.find((s) => s[0] === v)!;
-            patch({ style: v, c1: String(s[1]), c2: String(s[2]) });
-          }}
-        />
-      </Card>
-      {options("Pattern", design.patterns, "pat")}
-      {options("Shape", Object.keys(design.shapes), "shape")}
-      {options("Frame", ["Neon", "Double", "Chrome", "None"], "frame")}
-      {options("Typeface", design.fonts, "font")}
-      <Card>
-        <T kind="h3">Colors</T>
-        <Row style={{ marginTop: 10 }}>
-          <View style={{ flex: 1 }}>
-            <Input
-              label="Primary color"
-              value={c.c1}
-              onChangeText={(v) => patch({ c1: v })}
-            />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Input
-              label="Secondary color"
-              value={c.c2}
-              onChangeText={(v) => patch({ c2: v })}
-            />
-          </View>
-        </Row>
-        <Row style={{ justifyContent: "space-between" }}>
-          <T kind="muted">Holo shine</T>
-          <Toggle
-            label="Holo shine"
-            value={c.shine}
-            onChange={() => patch({ shine: !c.shine })}
-          />
-        </Row>
-      </Card>
-      <Button
-        primary
-        onPress={() => {
-          patch({ useCustom: true });
-          go("profile");
-        }}
-      >
-        {c.useCustom ? "✓ Using as my player card" : "Use as my player card"}
-      </Button>
-      {c.useCustom && (
-        <Button
-          onPress={() => {
-            patch({ useCustom: false });
-            go("profile");
-          }}
-        >
-          Back to default card
-        </Button>
-      )}
-    </>
-  );
+  async function save() {
+    setSaving(true); setError("");
+    try {
+      const saved = photo ? { ...photo, originalUri: await durable(photo.originalUri), cutoutUri: photo.cutoutUri ? await durable(photo.cutoutUri) : null } : null;
+      setData(d => ({ ...d, cardTier: safeTier(tier,peak), cardAppearance:{...appearance,finish:safeFinish(appearance.finish,peak)}, universityId:school, cardPhoto: saved }));
+      go("profile");
+    } catch { setError("Could not save the photo. Try again."); }
+    finally { setSaving(false); }
+  }
+  return <>
+    <Row><Button onPress={() => go("profile")}>‹</Button><T kind="h2">Customize player card</T></Row>
+    {editing ? <PhotoEditFlow initialPhoto={photo} previewProps={{...props,appearance,schoolLogo:assets[`uni-${school}`]}} initialTier={tier}
+      onSave={(next, selectedTier) => { setPhoto(next); setTier(safeTier(selectedTier,peak)); setEditing(false); }}
+      onCancel={() => setEditing(false)} /> : <>
+      <View style={{ width: "100%", maxWidth: 290, alignSelf: "center", marginVertical: 12 }}><PlayerCard {...props} tier={tier} photo={photo} appearance={appearance} schoolLogo={assets[`uni-${school}`]} /></View>
+      <Card><T kind="h3">Card designs</T><ScrollView horizontal showsHorizontalScrollIndicator={false}>{CARD_TIERS.map(id=><Pressable key={id} disabled={peak<CARD_MIN[id]} onPress={()=>setTier(id)} style={{width:104,marginRight:10,opacity:peak<CARD_MIN[id] ? .5 : 1,borderWidth:2,borderColor:tier===id?'#FF6A00':'transparent',padding:4}}><PlayerCard {...props} tier={id} peak={99} appearance={appearance} interactive={false}/><T>{id.toUpperCase()}</T><T kind="mono">{peak<CARD_MIN[id]?`Locked · ${CARD_MIN[id]} OVR`:tier===id?'Selected':'Unlocked'}</T></Pressable>)}</ScrollView></Card>
+      <Card><T kind="h3">Card color</T><View style={{flexDirection:'row',flexWrap:'wrap',gap:8,marginVertical:10}}>{PRESETS.map(c=><Pressable key={c} accessibilityLabel={c} onPress={()=>{setHex(c);setAppearance(a=>({...a,color:c}));}} style={{width:36,height:36,borderRadius:18,backgroundColor:c,borderWidth:appearance.color===c?3:1,borderColor:'#999'}}/>)}</View><T>Custom color (any six-digit hex)</T><TextInput autoCapitalize="characters" value={hex} placeholder="#FF6A00" placeholderTextColor="#888" onChangeText={v=>{setHex(v);if(validColor(v))setAppearance(a=>({...a,color:v}));}} style={{color:'#FF6A00',borderWidth:1,borderColor:'#888',padding:10,borderRadius:8,marginVertical:8}}/><Button onPress={()=>{setHex('');setAppearance(a=>({...a,color:null}));}}>Original artwork colors</Button></Card>
+      <Card><T kind="h3">Metallic finish</T>{(Object.keys(FINISHES) as Finish[]).map(id=><Pressable key={id} disabled={peak<FINISHES[id].min} onPress={()=>setAppearance(a=>({...a,finish:id}))} style={{flexDirection:'row',alignItems:'center',gap:10,padding:8,opacity:peak<FINISHES[id].min ? .5 : 1,borderWidth:appearance.finish===id?2:0,borderColor:'#FF6A00'}}><LinearGradient colors={[...FINISHES[id].colors] as [string,string,...string[]]} style={{width:40,height:40,borderRadius:8}}/><View><T>{id.toUpperCase()}</T><T kind="mono">{peak<FINISHES[id].min?`Locked · ${FINISHES[id].min} OVR`:'Unlocked'}</T></View></Pressable>)}<Row><T>Metallic shine</T><Switch value={appearance.shine} onValueChange={shine=>setAppearance(a=>({...a,shine}))}/></Row></Card>
+      <Card><T kind="h3">University logo</T><ScrollView horizontal><Chip selected={!school} onPress={()=>setSchool('')}>None</Chip>{universities.filter(u=>u.asset).map(u=><Chip key={u.id} selected={school===u.id} onPress={()=>setSchool(u.id)}>{school===u.id?'✓ ':''}{u.short}</Chip>)}</ScrollView></Card>
+      <Button onPress={() => setEditing(true)}>{photo ? "Edit player photo" : "Add player photo"}</Button>
+      {photo && <Button onPress={() => setPhoto(null)}>Remove photo</Button>}
+      {error ? <T>{error}</T> : null}
+      <Button primary onPress={save} disabled={saving}>{saving ? "Saving…" : "Save player card"}</Button>
+    </>}
+  </>;
 }

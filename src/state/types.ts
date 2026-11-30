@@ -1,3 +1,5 @@
+import type { CardPhoto } from "../types/cardPhoto";
+import type { PlayerCardTier, Appearance } from "../cards/options";
 export type Route =
   | "intro"
   | "account"
@@ -102,6 +104,11 @@ export type AppData = {
   location: string;
   privacy: string;
   card: CardOptions;
+  maxOvr?: number;
+  cardAppearance?: Appearance;
+  universityId?: string;
+  cardTier?: PlayerCardTier;
+  cardPhoto?: CardPhoto | null;
   games: Game[];
   friends: Friend[];
   messages: Record<string, string[]>;

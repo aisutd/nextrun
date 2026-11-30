@@ -17,6 +17,7 @@ import {
 } from "../components/ui";
 import { accent } from "../theme/tokens";
 import { nrEval, nrNext, NR_TRACKS } from "../state/progression";
+import { ProfilePlayerCard } from "../components/ProfilePlayerCard";
 import { TitleBadge } from "../components/PlayerCard";
 export function LevelCard() {
   const { overall, level, title, data, setLogging, setHistoryTab, go } =
@@ -458,6 +459,7 @@ export function Home() {
           </Pressable>
         ))}
       </Row>
+      <ProfilePlayerCard />
       <LevelCard />
       <DailyQuest />
       <ProgressCard />

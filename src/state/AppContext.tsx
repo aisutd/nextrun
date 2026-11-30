@@ -93,6 +93,7 @@ export function initialData(): AppData {
       useCustom: false,
       removeBackground: true,
     },
+    maxOvr: 55,
     games: [],
     friends: [],
     messages: {},
@@ -149,7 +150,7 @@ type Context = {
 };
 const C = createContext<Context | null>(null);
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [data, setData] = useState<AppData>(initialData),
+  const [data, setRawData] = useState<AppData>(initialData),
     [route, setRoute] = useState<Route>("intro"),
     [ready, setReady] = useState(false),
     [accountMode, setAccountMode] = useState<"create" | "login">("create"),
@@ -157,6 +158,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [historyTab, setHistoryTab] = useState("Sessions"),
     [logging, setLogging] = useState(false),
     [saveError, setSaveError] = useState("");
+  // Preserve the peak across every mutation, including deleting games.
+  const ratingOf = (d: AppData) => nrOvr(nrLevel(d.games.reduce((a,g)=>a+g.xp,0)).lvl);
+  const setData: Context["setData"] = (update) => setRawData(prev => {
+    const next = typeof update === "function" ? update(prev) : update;
+    return {...next, maxOvr: Math.max(next.maxOvr ?? 55, ratingOf(next), typeof update === "function" ? Math.max(prev.maxOvr ?? 55, ratingOf(prev)) : 55)};
+  });
   const current = useRef(data);
   current.current = data;
   useEffect(

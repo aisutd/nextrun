@@ -1,3 +1,4 @@
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 import "./global.css";
 import React, { useEffect, useRef } from "react";
 import {
@@ -322,10 +323,12 @@ export default function App() {
       </View>
     );
   return (
+    <GestureHandlerRootView style={{ flex: 1 }}>
     <SafeAreaProvider>
       <AppProvider>
         <Shell />
       </AppProvider>
     </SafeAreaProvider>
+    </GestureHandlerRootView>
   );
 }
