@@ -132,7 +132,7 @@ export function PlayerCard({
               <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.statLabel,{fontSize:width*.038,lineHeight:width*.05}]}>
                 {item.label}
               </Text>
-              <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.statValue,{fontSize:width*.058,lineHeight:width*.07}]}>
+              <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.statValue,{fontSize:width*.046,lineHeight:width*.06}]}>
                 {stats[item.key]}
               </Text>
             </View>
@@ -268,7 +268,7 @@ const styles = StyleSheet.create({
   statsRow: {
     position: 'absolute',
     left: '11.3%',
-    top: '83.9%',
+    top: '83.5%',
     width: '77.4%',
     height: '8.1%',
     flexDirection: 'row',
@@ -276,7 +276,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-around',
   },
   stat: {
-    width: '19%',
+    width: '20%',
     alignItems: 'center',
   },
   statLabel: {
