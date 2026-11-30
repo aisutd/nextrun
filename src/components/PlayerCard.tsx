@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import {T} from './ui';
 import {assets} from '../theme/assets';
+import {PlayerCardBack, type CareerDetails} from './PlayerCardBack';
 import {CardPhotoSlot} from './cardPhoto/CardPhotoSlot';
 import type {CardPhoto} from '../types/cardPhoto';
 
@@ -39,6 +40,7 @@ export type PlayerCardProps = {
   badges?: {name:string;rank?:number}[];
   schoolLogo?: ImageSourcePropType;
   interactive?: boolean;
+  career?: CareerDetails;
 };
 
 const CARD_ART = {
@@ -75,7 +77,7 @@ export function PlayerCard({
   position,
   name,
   stats,
-  style, peak=55, appearance=DEFAULT_APPEARANCE, badges=[], schoolLogo, interactive=true,
+  style, peak=55, appearance=DEFAULT_APPEARANCE, badges=[], schoolLogo, interactive=true, career,
 }: PlayerCardProps) {
   const selected = safeTier(tier,peak);
   const art = CARD_ART[selected];
@@ -94,6 +96,7 @@ export function PlayerCard({
 
   return (
     <Pressable disabled={!interactive} accessibilityRole="button" accessibilityLabel={back?"Show card front":"Show card statistics"} onPress={()=>setBack(v=>!v)} onLayout={e=>setWidth(e.nativeEvent.layout.width)} style={[styles.card, style]}>
+      {back ? <PlayerCardBack width={width} tier={selected} finish={finish} color={color} name={name} rating={rating} position={position} peak={peak} stats={stats} career={career} /> : <>
       <Image source={art.background} resizeMode="stretch" style={styles.fullLayer} />
 
       {color && <View pointerEvents="none" style={[styles.fullLayer,{backgroundColor:color,opacity:0.32}]} />}
@@ -125,7 +128,6 @@ export function PlayerCard({
         </View>
 
         </>}
-        {back && <View style={{position:"absolute",left:"12%",right:"12%",top:"15%",bottom:"14%",backgroundColor:"rgba(0,0,0,.8)",borderRadius:12,padding:10,justifyContent:"space-evenly"}}><Text numberOfLines={1} style={{color:"white",fontFamily:font,textAlign:"center",fontSize:width*.07}}>{name.toUpperCase()} · {rating} OVR</Text>{STAT_ITEMS.map(item=><View key={item.key} style={{flexDirection:"row",justifyContent:"space-between",alignItems:"center"}}><Text style={{color:"#ddd",fontWeight:"800"}}>{item.label}</Text><Text style={{color:"white",fontSize:width*.075,fontWeight:"900"}}>{stats[item.key]}</Text></View>)}</View>}
         {!back && <View style={styles.statsRow}>
           {STAT_ITEMS.map(item => (
             <View key={item.key} style={styles.stat}>
@@ -139,6 +141,7 @@ export function PlayerCard({
           ))}
         </View>}
       </View>
+      </>}
     </Pressable>
   );
 }
@@ -222,7 +225,7 @@ const styles = StyleSheet.create({
     width: '25%',
     height: '18%',
     alignItems: 'center',
-},
+  },
   rating: {
     width: '100%',
     height: '68%',

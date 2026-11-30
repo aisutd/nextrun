@@ -1,4 +1,5 @@
 import React from "react";
+import universities from "../data/universities.json";
 import { T } from "./ui";
 import { View } from "react-native";
 import { PlayerCard, type PlayerCardProps } from "./PlayerCard";
@@ -27,7 +28,13 @@ export function usePlayerCardProps(): PlayerCardProps {
   const equipped = data.equipped;
   badges.sort((a,b)=>Number(b.name===equipped?.key)-Number(a.name===equipped?.key));
   const appearance = {...DEFAULT_APPEARANCE,...data.cardAppearance};
+  const games = data.games.filter(g => g && g.pts != null);
+  const decided = games.filter(g => g.res === "W" || g.res === "L" || g.res === "T");
+  const wins = decided.filter(g => g.res === "W").length;
+  const schoolId = data.universityId ?? data.club?.uid ?? "";
+  const total = (key: "pts" | "reb" | "ast") => games.reduce((sum,g) => sum + (g[key] || 0), 0);
   return {
+    career: { games: games.length, winRate: decided.length ? fmt(100*wins/decided.length, "%") : "—", points: total("pts"), rebounds: total("reb"), assists: total("ast"), university: universities.find(u=>u.id===schoolId)?.short },
     peak, appearance:{...appearance,finish:safeFinish(appearance.finish,peak)}, badges:badges.slice(0,3), schoolLogo:assets[`uni-${data.universityId ?? data.club?.uid ?? ''}`],
     tier: safeTier(data.cardTier,peak), photo: savedCardPhoto(data),
     rating: overall, position: data.position || "—", name: data.handle || "Player",
