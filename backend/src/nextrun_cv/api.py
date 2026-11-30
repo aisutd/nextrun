@@ -29,7 +29,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from nextrun_cv import pipeline
-from nextrun_cv.config import REPO_ROOT, Config, CourtSpec
+from nextrun_cv.config import REPO_ROOT, Config, CourtSpec, active_weights
 from nextrun_cv.court.venues import apply_venue, list_venues, load_venue
 from nextrun_cv.stats.boxscore import HEADLINE, team_totals
 from nextrun_cv.court.manual import paint_landmarks
@@ -238,11 +238,65 @@ def _fast_config(cfg: Config, video: str) -> None:
     cfg.models.device = _best_device()
 
 
+def _auto_orient(video: Path) -> str | None:
+    """Turn a sideways phone video upright, in place. A phone records in the orientation it had when recording
+    started, so a session started upright and then filmed sideways is stored on its side - and the models find
+    almost nothing in it (hoops in 0 of 150 frames of such a clip, all of them once turned). Hoops decide: the
+    ball/rim model looks at a few frames as stored and turned each way, and the video is turned only when the stored
+    way shows (almost) no hoop and a turned way clearly does. Returns 'cw' / 'ccw' when it turned the video."""
+    from ultralytics import YOLO
+
+    cap = cv2.VideoCapture(str(video))
+    n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    frames = []
+    for k in range(8):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(n * (k + 0.5) / 8))
+        ok, img = cap.read()
+        if ok:
+            frames.append(img)
+    cap.release()
+    if len(frames) < 4:
+        return None
+    model = YOLO(active_weights("ball_hoop"))
+    rim_cls = next((int(k) for k, v in model.names.items() if str(v).lower() in ("rim", "hoop")), 1)
+    turns = {"none": None, "cw": cv2.ROTATE_90_CLOCKWISE, "ccw": cv2.ROTATE_90_COUNTERCLOCKWISE}
+    hits = {}
+    for name, rot in turns.items():
+        hits[name] = 0
+        for img in frames:
+            im = img if rot is None else cv2.rotate(img, rot)
+            r = model.predict(im, conf=0.4, imgsz=960, device=_best_device(), verbose=False)[0]
+            hits[name] += int(r.boxes is not None and any(int(c) == rim_cls for c in r.boxes.cls.cpu()))
+    best = max(("cw", "ccw"), key=lambda k: hits[k])
+    log.info("orientation check %s: hoops in %s of %d frames", video.parent.name, hits, len(frames))
+    if hits["none"] > 1 or hits[best] < max(3, hits["none"] + 3):
+        return None
+    exe = _ffmpeg()
+    if exe is None:
+        return None
+    tmp = video.with_name("upright.mp4")
+    r = subprocess.run([exe, "-y", "-i", str(video), "-vf", "transpose=1" if best == "cw" else "transpose=2",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-an", str(tmp)],
+                       capture_output=True)
+    if r.returncode != 0 or not tmp.exists():
+        log.warning("could not turn %s upright: %s", video, r.stderr.decode(errors="ignore")[-200:])
+        tmp.unlink(missing_ok=True)
+        return None
+    tmp.replace(video)
+    return best
+
+
 def process_game(game_id: str) -> None:
     """detect -> calibrate (optional: stats still work without a court, minus 2PT/3PT) -> analyze -> render."""
     d = DATA_DIR / game_id
     cfg = Config.load(d / "config.json")
     video = str(d / "video.mp4")
+    try:
+        turned = _auto_orient(d / "video.mp4")
+        if turned:
+            log.info("game %s: video was sideways, turned %s", game_id, turned)
+    except Exception:  # noqa: BLE001  (best effort: analyse the video as it is)
+        log.exception("orientation check failed")
     _fast_config(cfg, video)
     cfg.save(d / "config.json")
     seen = {"players": 0, "ball": 0, "rim": 0}
@@ -409,30 +463,62 @@ _live_ids = _LiveIds()
 
 
 class _LiveBall:
-    """Keeps the ball on screen between live frames. The ball is small and blurred, so the detector sees it in only
-    some frames (30-40% when filming far-away play). The live view therefore:
-    - takes weak detections (down to LIVE_BALL_CONF) when they are where the ball could have got to since it was
-      last seen, but needs a normal-confidence detection to pick the ball up from nothing;
-    - keeps the ball for up to COAST_S after it is lost: in the holder's hands if someone had it, otherwise moving
-      on along its last velocity;
-    - holds hoops for HOLD_RIMS_S when a frame misses them.
-    Only the live view uses this; the stats keep the raw detections (they run their own offline ball tracking)."""
+    """Keeps the ball on screen in the live view, every frame it can be placed. The detector misses the ball when it
+    is blurred in flight, small, or hidden behind a player, so the live view also uses what it knows about the ball:
+    - held: once the ball is seen at a player's hands it stays with that player (between the wrists) for as long as
+      the player is in view and the ball is not seen anywhere else - also while the body hides it;
+    - in the air: the last sightings since it left a player are fitted with a flight arc (straight across, a
+      parabola up and down, as gravity makes it in a fixed camera's image) and the ball follows the arc through
+      missed frames for up to AIR_COAST_S;
+    - weak detections (down to LIVE_BALL_CONF) are taken when they are where the arc / holder / last position says
+      the ball should be; a normal-confidence detection (or a weaker one at someone's hands) starts a new track.
+    It also holds hoops for HOLD_RIMS_S when a frame misses them and drops 'hoops' far too big to be one.
+    The live stats get the sightings this picks (real detections only, never the predicted positions)."""
 
-    COAST_S = 0.7  # seconds a lost ball stays on screen
-    START_CONF = 0.25  # detection needed to start a new ball track
+    LOOSE_COAST_S = 0.7  # a ball nobody holds and that is not in a clear flight: seconds it stays on screen
+    AIR_COAST_S = 1.2  # a ball on a fitted flight arc
+    HOLDER_LOST_S = 0.6  # the holder out of sight this long: the ball is lost too
+    START_CONF = 0.25
+    START_CONF_AT_HANDS = 0.15
     GATE_HEIGHTS = 0.6  # a weak detection may be this many player heights from the prediction...
-    GATE_PER_S = 6.0  # ...plus this many per second since the ball was last seen
+    GATE_PER_S = 5.0  # ...plus this many per second since the ball was last seen
     HOLD_RIMS_S = 1.0
+    ARC_WINDOW_S = 1.5  # sightings used for the flight fit
+    PLAYER_M = 1.75  # typical player height, to turn gravity into pixels
+    # something round that never moves (a ball on the sideline, a lamp, a logo) is detected as 'the ball' in frame
+    # after frame; the tracker would jump to it whenever the real ball is missed. A spot with a detection in at
+    # least STATIC_MIN_FRAMES frames spread over STATIC_SPAN_S, all within STATIC_TOL of the frame width, is ignored.
+    STATIC_WINDOW_S = 4.0
+    STATIC_SPAN_S = 1.5
+    STATIC_MIN_FRAMES = 6
+    STATIC_TOL = 0.006
 
     def __init__(self) -> None:
+        self.track: list[tuple[float, float, float]] = []  # (t, x, y) of real sightings since it left a player
         self.xy: tuple[float, float] | None = None
-        self.v = (0.0, 0.0)  # px per second
         self.r = 6.0
         self.conf = 0.0
         self.t_seen = -1e9
-        self.holder: int | None = None  # track id of the player holding it when last seen
+        self.holder: int | None = None
+        self.t_holder = -1e9
         self.rims: list = []
         self.t_rims = -1e9
+        self.seen_spots: list[tuple[float, float, float]] = []  # (t, x, y) of every detection, for the static check
+
+    def drop_static(self, f, W: int) -> None:
+        """Remove detections at spots where a 'ball' has been sitting still (see STATIC_*)."""
+        t = f.t
+        self.seen_spots = [s for s in self.seen_spots if t - s[0] <= self.STATIC_WINDOW_S]
+        tol = self.STATIC_TOL * W
+        keep = []
+        for b in f.ball_candidates:
+            ts = {s[0] for s in self.seen_spots if abs(s[1] - b.xy[0]) <= tol and abs(s[2] - b.xy[1]) <= tol}
+            if not (len(ts) >= self.STATIC_MIN_FRAMES and max(ts) - min(ts) >= self.STATIC_SPAN_S):
+                keep.append(b)
+        self.seen_spots += [(t, *b.xy) for b in f.ball_candidates]
+        f.ball_candidates = keep
+        if f.ball is not None and all(f.ball is not b for b in keep):
+            f.ball = max(keep, key=lambda b: b.conf) if keep else None
 
     @staticmethod
     def _hands(p):
@@ -445,68 +531,263 @@ class _LiveBall:
         x1, y1, x2, y2 = p.bbox
         return (x1 + x2) / 2, y1 + 0.4 * (y2 - y1)
 
-    def update(self, f, shape, gain_dist: float) -> bool:
-        """Set f.ball (and fill in missing rims) for the live view. Returns True when the ball is a prediction."""
+    def _arc(self, t: float, ph: float) -> tuple[float, float] | None:
+        """Position at time t on the flight through the recent sightings, or None without two of them. Across the
+        picture the ball moves at a steady speed; up and down it falls with gravity, which in pixels is 9.8 m/s^2
+        times the pixels per metre (players' height in pixels / PLAYER_M). With gravity known, two sightings give the
+        whole arc, so a ball seen only rising still comes down where a real shot would."""
+        pts = [p for p in self.track if t - p[0] <= self.ARC_WINDOW_S]
+        if len(pts) < 2:
+            return None
+        ts = np.array([p[0] for p in pts]) - pts[-1][0]
+        if ts[-1] - ts[0] < 0.05:
+            return None
+        xs, ys = np.array([p[1] for p in pts]), np.array([p[2] for p in pts])
+        g = 9.8 * ph / self.PLAYER_M
+        bx = np.polyfit(ts, xs, 1)
+        by = np.polyfit(ts, ys - 0.5 * g * ts ** 2, 1)  # y = y0 + v t + g t^2 / 2
+        dt = t - pts[-1][0]
+        return float(np.polyval(bx, dt)), float(np.polyval(by, dt) + 0.5 * g * dt ** 2)
+
+    def update(self, f, shape, gain_dist: float):
+        """Set f.ball (and fill in missing rims) for the live view. Returns (predicted, picked): predicted is True when
+        the ball shown is not a detection; picked is the detection used (or None)."""
+        from nextrun_cv.detect.ball_hoop import _plausible_rim
         from nextrun_cv.events.possession import hand_distance
         from nextrun_cv.schema import BallObs
 
-        from nextrun_cv.detect.ball_hoop import _plausible_rim
-
         t = f.t
+        H, W = shape[:2]
+        self.drop_static(f, W)
+        heights = [p.bbox[3] - p.bbox[1] for p in f.players]
+        ph = float(np.median(heights)) if heights else 0.2 * H
         if f.players and f.rims:  # a "hoop" far bigger than a hoop next to these players is a window or a building
-            ph0 = float(np.median([p.bbox[3] - p.bbox[1] for p in f.players]))
-            f.rims = [r for r in f.rims if _plausible_rim(r.bbox, ph0)]
+            f.rims = [r for r in f.rims if _plausible_rim(r.bbox, ph)]
         if f.rims:
             self.rims, self.t_rims = list(f.rims), t
         elif self.rims and t - self.t_rims <= self.HOLD_RIMS_S:
             f.rims = list(self.rims)
 
-        H, W = shape[:2]
-        heights = [p.bbox[3] - p.bbox[1] for p in f.players]
-        ph = float(np.median(heights)) if heights else 0.2 * H
+        holder = next((p for p in f.players if p.track_id == self.holder), None) if self.holder is not None else None
+        if holder is not None:
+            self.t_holder = t
+        elif self.holder is not None and t - self.t_holder > self.HOLDER_LOST_S:
+            self.holder = None
         dt = t - self.t_seen
-        tracking = self.xy is not None and dt <= self.COAST_S
-        go = min(dt, 0.35)  # a lost ball is not carried along its velocity for long: it slows and stops
-        pred = (self.xy[0] + self.v[0] * go, self.xy[1] + self.v[1] * go) if tracking else None
+        if holder is not None:
+            pred, alive = self._hands(holder), True
+        elif self.holder is not None:  # holder briefly out of sight: keep the last place
+            pred, alive = self.xy, self.xy is not None
+        else:
+            arc = self._arc(t, ph)
+            if arc is not None:
+                pred, alive = arc, dt <= self.AIR_COAST_S
+            elif self.xy is not None:
+                pred, alive = self.xy, dt <= self.LOOSE_COAST_S
+            else:
+                pred, alive = None, False
+
         pick = None
         if f.ball_candidates:
-            if pred is not None:
-                gate = ph * (self.GATE_HEIGHTS + self.GATE_PER_S * dt)
+            if alive and pred is not None:
+                gate = ph * (self.GATE_HEIGHTS + self.GATE_PER_S * min(dt, 1.0))
                 near = [(b, ((b.xy[0] - pred[0]) ** 2 + (b.xy[1] - pred[1]) ** 2) ** 0.5) for b in f.ball_candidates]
                 near = [(b, d) for b, d in near if d <= gate or b.conf >= 0.6]
                 if near:
-                    pick = max(near, key=lambda bd: bd[0].conf - 0.3 * bd[1] / max(gate, 1.0))[0]
-            if pick is None:
-                best = max(f.ball_candidates, key=lambda b: b.conf)
-                if best.conf >= self.START_CONF:
-                    pick = best
+                    # distance counts against a sighting only inside the gate: a confident one outside it can still win
+                    pick = max(near, key=lambda bd: bd[0].conf - 0.3 * min(1.0, bd[1] / max(gate, 1.0)))[0]
+            if pick is None and not alive:  # mid-track, a weak sighting far from the ball is not taken as a new ball
+                for b in sorted(f.ball_candidates, key=lambda b: -b.conf):
+                    at_hands = any(hand_distance(b.xy, p) <= gain_dist for p in f.players)
+                    if b.conf >= self.START_CONF or (at_hands and b.conf >= self.START_CONF_AT_HANDS):
+                        pick = b
+                        break
+
         if pick is not None:
-            if self.xy is not None and 0 < dt <= self.COAST_S:
-                v = ((pick.xy[0] - self.xy[0]) / dt, (pick.xy[1] - self.xy[1]) / dt)
-                self.v = (0.5 * self.v[0] + 0.5 * v[0], 0.5 * self.v[1] + 0.5 * v[1])
-            else:
-                self.v = (0.0, 0.0)
             self.xy, self.r, self.conf, self.t_seen = pick.xy, pick.radius, pick.conf, t
             f.ball = pick
-            held = min(f.players, key=lambda p: hand_distance(pick.xy, p), default=None)
-            self.holder = held.track_id if held is not None and hand_distance(pick.xy, held) <= gain_dist else None
-            return False
-        if not tracking:
-            self.xy, f.ball = None, None
-            return False
-        holder = next((p for p in f.players if p.track_id == self.holder), None) if self.holder is not None else None
-        if holder is not None:  # held: it moves with the player's hands
-            xy = self._hands(holder)
-        else:  # in the air or rolling: carry on along its path, slowing down
-            xy = (pred[0], pred[1])
-            if not (-0.05 * W <= xy[0] <= 1.05 * W and -0.2 * H <= xy[1] <= 1.05 * H):
-                self.xy, f.ball = None, None
-                return False
-        f.ball = BallObs(xy, self.r, self.conf, interpolated=True)
-        return True
+            near_p = min(f.players, key=lambda p: hand_distance(pick.xy, p), default=None)
+            if near_p is not None and hand_distance(pick.xy, near_p) <= gain_dist:
+                self.holder, self.t_holder, self.track = near_p.track_id, t, []
+            else:
+                self.holder = None
+                arc = self._arc(t, ph)
+                off_arc = arc is not None and ((arc[0] - pick.xy[0]) ** 2 + (arc[1] - pick.xy[1]) ** 2) ** 0.5 > ph
+                # a sighting well off the current arc is a new flight (a pass, then the shot): start the fit again
+                old = [] if off_arc else [p for p in self.track if t - p[0] <= self.ARC_WINDOW_S]
+                self.track = old + [(t, *pick.xy)]
+            return False, pick
+        if not alive or pred is None:
+            self.xy, self.holder, self.track, f.ball = None, None, [], None
+            return False, None
+        # out of the picture to the sides or below; a high shot may leave over the top and come back down
+        if not (-0.05 * W <= pred[0] <= 1.05 * W and -1.0 * H <= pred[1] <= 1.05 * H):
+            self.xy, self.track, f.ball = None, [], None
+            return False, None
+        if holder is not None:
+            self.xy = pred
+        f.ball = BallObs(pred, self.r, self.conf, interpolated=True)
+        return True, None
+
+
+class _LiveHold:
+    """Players stay on screen through short misses: a player the detector skips in a frame (blur, someone in front)
+    is drawn where they were for up to HOLD_S, unless a detected box already covers that spot."""
+
+    HOLD_S = 0.8
+
+    def __init__(self) -> None:
+        self.last: dict[int, tuple[float, object]] = {}  # track id -> (t, PlayerObs)
+
+    def update(self, f) -> list:
+        import copy
+
+        from nextrun_cv.detect.players import _iou as iou
+
+        for p in f.players:
+            self.last[p.track_id] = (f.t, p)
+        self.last = {k: v for k, v in self.last.items() if f.t - v[0] <= self.HOLD_S}
+        seen = {p.track_id for p in f.players}
+        held = []
+        for k, (t, p) in self.last.items():
+            if k in seen or any(iou(p.bbox, q.bbox) > 0.3 for q in f.players):
+                continue
+            q = copy.copy(p)
+            held.append(q)
+        f.players = f.players + held
+        return [q.track_id for q in held]
 
 
 _live_ball = _LiveBall()
+_live_hold = _LiveHold()
+
+
+class _LiveMakes:
+    """Baskets seen directly in the live feed. The live stats rerun the upload pipeline's event pass, which is built
+    for 15-30 analysed frames a second and misses baskets at the live rate (~5-7). This watches the tracked ball
+    against each hoop instead. A basket is either
+    - through: a real sighting above the rim (within ABOVE_REACH_W rim widths of its centre), then, within
+      THROUGH_S, a real sighting below the rim plane close to the centre (THROUGH_REACH_W); or
+    - into the net: the last sighting is just above the rim near its centre, the ball is falling and its flight arc
+      crosses the rim plane within VANISH_REACH_W of the centre, and it is not seen again for VANISH_S (the net
+      hides it) - unless it is next seen back above the rim or off to the side (a rim-out).
+    The shooter is the last player who held the ball; points follow their zone when the court is known."""
+
+    THROUGH_S = 1.3
+    ABOVE_REACH_W = 1.2
+    THROUGH_REACH_W = 0.7
+    BELOW_MAX_H = 3.0  # a 'through' sighting at most this many rim heights under the rim
+    VANISH_S = 0.5
+    VANISH_ABOVE_H = 4.0  # last sighting at most this many rim heights above the rim
+    VANISH_REACH_W = 0.45
+    DEBOUNCE_S = 2.5
+
+    def __init__(self) -> None:
+        self.above: dict[int, float] = {}  # rim index -> time the ball was last seen above it
+        self.pending: dict | None = None  # a ball that may have dropped into the net: {"t", "rim"}
+        self.makes: list[dict] = []
+        self.t_last = -1e9
+        self.shooter: tuple[int | None, str | None] = (None, None)  # (track id, zone) of the last holder
+        self.scoring = "standard"
+
+    def holder(self, track_id: int | None, zone: str | None) -> None:
+        if track_id is not None:
+            self.shooter = (track_id, zone)
+
+    def _make(self, t: float) -> dict:
+        self.t_last = t
+        self.above.clear()
+        self.pending = None
+        pid, zone = self.shooter
+        three = zone == "3PT"
+        pts = (2 if three else 1) if self.scoring == "3x3" else (3 if three else 2)
+        m = {"type": "shot", "t": round(t, 1), "player": None if pid is None else f"track:{pid}", "made": True,
+             "three": three, "points": pts, "dunk": False}
+        self.makes.append(m)
+        return m
+
+    def update(self, t: float, ball, rims, scoring: str, arc=None) -> dict | None:
+        """ball: the tracker's real sighting this frame (None when predicted or absent); arc(t) -> (x, y) | None is
+        the tracker's flight fit. Returns a new make or None."""
+        self.scoring = scoring
+        if ball is None:
+            p = self.pending
+            if p is not None and t - p["t"] >= self.VANISH_S and t - self.t_last > self.DEBOUNCE_S:
+                return self._make(p["t"])
+            return None
+        x, y = ball.xy
+        for i, r in enumerate(rims):
+            x1, y1, x2, y2 = r.bbox
+            w, h, cx = max(x2 - x1, 1.0), max(y2 - y1, 1.0), (x1 + x2) / 2
+            if self.pending is not None and self.pending["rim"] == i:
+                if y > y1 + 0.3 * h and abs(x - cx) <= self.THROUGH_REACH_W * w and t - self.t_last > self.DEBOUNCE_S:
+                    return self._make(self.pending["t"])  # seen again under the rim: it went in
+                self.pending = None  # seen back above the rim or off to the side: it came out
+            if y < y1 and abs(x - cx) <= self.ABOVE_REACH_W * w:
+                self.above[i] = t
+                if (arc is not None and y >= y1 - self.VANISH_ABOVE_H * h and abs(x - cx) <= self.ABOVE_REACH_W * w
+                        and t - self.t_last > self.DEBOUNCE_S):
+                    nxt = arc(t + 0.1)
+                    if nxt is not None and nxt[1] > y:  # falling
+                        plane = y1 + 0.3 * h
+                        for k in range(1, 13):  # where the arc crosses the rim plane, within 0.6 s
+                            q = arc(t + 0.05 * k)
+                            if q is None:
+                                break
+                            if q[1] >= plane:
+                                if abs(q[0] - cx) <= self.VANISH_REACH_W * w:
+                                    self.pending = {"t": t, "rim": i}
+                                break
+            elif (y > y1 + 0.3 * h and y < y2 + self.BELOW_MAX_H * h and abs(x - cx) <= self.THROUGH_REACH_W * w
+                  and i in self.above and 0 < t - self.above[i] <= self.THROUGH_S and t - self.t_last > self.DEBOUNCE_S):
+                return self._make(t)
+        return None
+
+    def merge(self, game: dict | None) -> dict | None:
+        """The live stats with these baskets folded in: a shot the event pass called a miss within a few seconds
+        before a basket becomes a make, and a basket with no shot at all is added."""
+        if not self.makes:
+            return game
+        import copy
+
+        g = copy.deepcopy(game) if game else {
+            "frames": 0, "fps": 0.0, "players": [], "events": [],
+            "totals": {k: 0 for k in ("points", "shots", "makes", "misses", "threes", "rebounds", "assists",
+                                      "possessions", "passes", "steals", "turnovers")}}
+        T, events = g["totals"], g["events"]
+        for m in self.makes:
+            shot = next((e for e in events if e["type"] == "shot" and m["t"] - 4.0 <= e["t"] <= m["t"] + 0.5), None)
+            if shot is not None and shot.get("made"):
+                continue
+            if shot is not None:  # the event pass saw the shot but not the ball going in
+                outside = 2 if self.scoring == "3x3" else 3
+                shot.update(made=True, points=outside if shot.get("three") else m["points"])
+                T["misses"] = max(0, T["misses"] - 1)
+                player = shot.get("player")
+            else:
+                events.append(dict(m))
+                T["shots"] += 1
+                player = m["player"]
+            pts = (shot or m)["points"]
+            T["makes"] += 1
+            T["points"] += pts
+            T["threes"] += int(bool((shot or m).get("three")))
+            row = next((r for r in g["players"] if r["player"] == player), None)
+            if row is None and player is not None:
+                row = {"player": player, "track_id": int(player.split(":")[1]) if player.startswith("track:") else None,
+                       **{k: 0 for k in STAT_KEYS}}
+                g["players"].append(row)
+            if row is not None:
+                row["PTS"] += pts
+                row["FGM"] += 1
+                if shot is None:
+                    row["FGA"] += 1
+        g["events"] = sorted(events, key=lambda e: -e["t"])[:12]
+        g["players"].sort(key=lambda r: (-r["PTS"], -r["REB"], -r["AST"], -r["TOUCH"]))
+        return g
+
+
+_live_makes = _LiveMakes()
 LIVE_BALL_CONF = float(os.environ.get("NEXTRUN_LIVE_BALL_CONF", 0.1))  # weakest ball detection the live view uses
 
 # Live game events: every live frame is kept, and a background thread re-runs the same offline analysis the
@@ -616,7 +897,7 @@ class _LiveZoom:
     # fixed factor whenever those are below SMALL_PX rather than a target size computed from them
     SMALL_PX = 150
     ZOOM = 1.8
-    MAX_IMGSZ = 1600
+    MAX_IMGSZ = 1280  # 1600 finds a few more far players but costs ~170 ms a frame on an M-series GPU
     FULL_EVERY = 6
 
     def __init__(self) -> None:
@@ -687,6 +968,23 @@ def _live_detect(nr, img: np.ndarray, idx: int, t: float):
     return FrameState(idx, t, players, ball, balls, rims)
 
 
+def _live_calibrate(nr, img, f, session: int) -> None:
+    from nextrun_cv.court.base import CourtNotFound
+
+    try:
+        calib = nr.calibrate([img], [f])  # sets nr.calib itself on success
+        if session != _live_events["session"]:  # a new live session started meanwhile: its court is unknown
+            nr.calib = None
+        elif calib is not None:
+            nr.calib = calib
+    except CourtNotFound:
+        pass
+    except Exception as e:  # noqa: BLE001  (calibration is best effort while live)
+        log.warning("live court calibration failed: %s", e)
+    finally:
+        _live["calibrating"] = False
+
+
 def _live_models():
     if _live["nr"] is None:
         from nextrun_cv.integration import NextRun
@@ -696,7 +994,12 @@ def _live_models():
         cfg.models.max_imgsz = cfg.models.ball_max_imgsz = LIVE_IMGSZ
         _live["stat_ball_conf"] = cfg.models.ball_conf
         cfg.models.ball_conf = min(cfg.models.ball_conf, LIVE_BALL_CONF)  # weak sightings, gated by _LiveBall
-        _live["nr"] = NextRun(cfg)
+        nr = NextRun(cfg)
+        # half precision on the Mac GPU: ~37% faster for both live models with the same detections (measured on a
+        # phone clip: 7.0 players and 1.43 balls per frame either way). NEXTRUN_LIVE_HALF=0 turns it off.
+        if str(cfg.models.device) == "mps" and os.environ.get("NEXTRUN_LIVE_HALF", "1") != "0":
+            nr.players._half = nr.ball_hoop._half = True
+        _live["nr"] = nr
     return _live["nr"]
 
 
@@ -711,6 +1014,8 @@ def live_start(record: bool = False) -> dict:
         _live_models().reset()
         _live_ids.__init__()
         _live_ball.__init__()
+        _live_hold.__init__()
+        _live_makes.__init__()
         _live_zoom.__init__()
         with _live_buf_lock:
             _live_buf.clear()
@@ -740,26 +1045,31 @@ def live_frame(image: UploadFile = File(...)) -> dict:
         f = _live_detect(nr, img, idx, start - _live["t0"])
         import copy
 
-        kept = copy.deepcopy(f)  # the stats see only normal-confidence balls, as in an upload
-        kept.ball_candidates = [b for b in kept.ball_candidates if b.conf >= _live["stat_ball_conf"]]
-        kept.ball = max(kept.ball_candidates, key=lambda b: b.conf) if kept.ball_candidates else None
+        predicted, picked = _live_ball.update(f, img.shape, nr.cfg.possession.gain_dist)
+        # the stats see normal-confidence balls (as in an upload) plus the weak sightings the live tracker vouched for
+        kept = copy.deepcopy(f)
+        pairs = [(b, orig) for b, orig in zip(kept.ball_candidates, f.ball_candidates)
+                 if orig.conf >= _live["stat_ball_conf"] or orig is picked]
+        kept.ball_candidates = [b for b, _ in pairs]
+        kept.ball = next((b for b, orig in pairs if orig is picked), None) if picked is not None else (
+            max(kept.ball_candidates, key=lambda b: b.conf) if kept.ball_candidates else None)
+        if kept.ball is not None and picked is not None:
+            kept.ball.conf = max(kept.ball.conf, _live["stat_ball_conf"])  # vouched for by the tracker
         with _live_buf_lock:
             _live_buf.append(kept)
             del _live_buf[:-LIVE_MAX_FRAMES]
-        predicted = _live_ball.update(f, img.shape, nr.cfg.possession.gain_dist)
-        if nr.calib is None and idx - _live["last_calib"] >= LIVE_CALIB_EVERY:
-            _live["last_calib"] = idx
-            try:
-                nr.calibrate([img], [f])
-            except CourtNotFound:
-                nr.calib = None
-            except Exception as e:  # noqa: BLE001  (calibration is best effort while live)
-                log.warning("live court calibration failed: %s", e)
-                nr.calib = None
+        held_ids = set(_live_hold.update(f))
+        if nr.calib is None and idx - _live["last_calib"] >= LIVE_CALIB_EVERY and not _live.get("calibrating"):
+            # the court search takes ~2 s: in the background, so the live frames never stop for it
+            _live.update(last_calib=idx, calibrating=True)
+            threading.Thread(target=_live_calibrate, args=(nr, img, copy.deepcopy(f), _live_events["session"]),
+                             daemon=True).start()
         fusion.fuse([f], nr.calib, nr.cfg)
         out = nr.describe(f)
         kps = {p.track_id: p.keypoints for p in f.players if p.keypoints is not None}
         for p in out["players"]:
+            if p["track_id"] in held_ids:
+                p["held"] = True
             k = kps.get(p["track_id"])
             if k is not None:
                 p["keypoints"] = [[round(float(x), 1), round(float(y), 1), round(float(c), 2)] for x, y, c in k]
@@ -770,11 +1080,17 @@ def live_frame(image: UploadFile = File(...)) -> dict:
             out["ball"]["r"] = round(float(f.ball.radius), 1)
             out["ball"]["conf"] = round(float(f.ball.conf), 2)
             out["ball"]["predicted"] = predicted
+        holder = next((p for p in out["players"] if p["has_ball"]), None)
+        if holder is not None:
+            _live_makes.holder(holder["track_id"], holder.get("zone"))
+        ph = float(np.median([p.bbox[3] - p.bbox[1] for p in f.players])) if f.players else 0.2 * img.shape[0]
+        _live_makes.update(f.t, picked, f.rims, nr.cfg.events.scoring,
+                           arc=None if _live_ball.holder is not None else (lambda tt: _live_ball._arc(tt, ph)))
         ms = (time.monotonic() - start) * 1000
         _live["fps"] = 0.8 * _live["fps"] + 0.2 * (1000 / max(ms, 1)) if idx else 1000 / max(ms, 1)
         _live["frame"] = idx + 1
         out.update(width=img.shape[1], height=img.shape[0], ms=round(ms), model_fps=round(_live["fps"], 1),
-                   game=_live_events["result"])
+                   game=_live_makes.merge(_live_events["result"]))
     _live_kick_analysis()
     return out
 

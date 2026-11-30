@@ -231,6 +231,7 @@ export type LivePlayer = {
   zone?: "3PT" | "2PT" | "CLOSE";
   court_xy?: [number, number];
   keypoints?: [number, number, number][];
+  held?: boolean; // not detected in this frame: kept on screen where the player was last seen
 };
 export type LiveFrame = {
   width: number;
