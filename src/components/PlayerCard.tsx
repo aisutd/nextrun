@@ -110,7 +110,7 @@ export function PlayerCard({
         {schoolLogo && <Image source={schoolLogo} resizeMode="contain" style={{position:'absolute',right:'9%',top:'5%',width:'15%',height:'10%'}}/>}
         <View style={{position:'absolute',right:'8%',top:'19%',gap:4}}>{badges.slice(0,3).map(b=><TitleBadge key={b.name} name={b.name} rank={b.rank} size={Math.max(18,width*0.10)}/>)}</View>
         <View style={styles.ratingBlock}>
-          <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.rating,{fontFamily:font,fontSize:width*0.18,lineHeight:width*0.20}]}>
+          <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.rating,{fontFamily:font,fontSize:width*0.18,lineHeight:width*0.24}]}>
             {rating}
           </Text>
           <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.position,{fontSize:width*.065,lineHeight:width*.075}]}>
@@ -220,7 +220,7 @@ const styles = StyleSheet.create({
     left: '3.275%',
     top: '4.85%',
     width: '25%',
-    height: '14.7%',
+    height: '18%',
     alignItems: 'center',
 },
   rating: {
