@@ -59,20 +59,38 @@ The overlay is drawn where things are **now**, not where they were when the fram
 
 ## Quick start
 
-You need **Node 20.19+**, **Python 3.10+**, the **Expo Go** app on your phone, and the model weights.
+You need **Node 20.19+**, **Python 3.10+**, and the **Expo Go** app on your phone.
 
 ### 1. Backend (the AI)
 
 ```bash
-cd backend
-python -m venv ../.venv
+git clone https://github.com/aisutd/nextrun.git
+cd nextrun/backend
+python3 scripts/download_weights.py          # the 4 AI models, ~165 MB, from the GitHub release
+python3 -m venv ../.venv
 ../.venv/bin/pip install -e ".[detect,api]"
 PYTHONPATH=src ../.venv/bin/python -m uvicorn nextrun_cv.api:app --host 0.0.0.0 --port 8000
 ```
 
-Model weights (`backend/weights/**/*.pt`) are too large for git. Copy them in from the team's shared folder; `backend/weights/active.json` says which file each model uses.
+The backend is ready when it prints `Uvicorn running on http://0.0.0.0:8000`. Open <http://localhost:8000/docs> to see every endpoint.
+
+<details>
+<summary>On Windows (PowerShell)</summary>
+
+```powershell
+cd nextrun\backend
+python scripts\download_weights.py
+python -m venv ..\.venv
+..\.venv\Scripts\pip install -e ".[detect,api]"
+$env:PYTHONPATH="src"; ..\.venv\Scripts\python -m uvicorn nextrun_cv.api:app --host 0.0.0.0 --port 8000
+```
+</details>
+
+The model weights are too big for git, so they live on the [`weights-v1` release](https://github.com/aisutd/nextrun/releases/tag/weights-v1). `download_weights.py` puts each one in `backend/weights/` and checks it. `backend/weights/active.json` says which file each model uses.
 
 ### 2. App
+
+In a second terminal, from the `nextrun` folder:
 
 ```bash
 npm ci
@@ -107,7 +125,8 @@ backend/
   src/nextrun_cv/        detection, tracking, court mapping, events, stats, FastAPI app (api.py)
   tests/                 pytest suite (tests/test_live.py covers the live trackers)
   eval/                  model accuracy results shown in the Models tab
-  weights/               model configs (weights themselves are not in git)
+  weights/               model configs (the weights: scripts/download_weights.py)
+  scripts/               download_weights.py
 tests/                   app regression tests
 ```
 
