@@ -1,93 +1,134 @@
-# NextRun — React Native scaffold
+<p align="center">
+  <img src="assets/art/hero-dark.png" alt="NextRun" width="220" />
+</p>
 
-A native Expo project recreated from the supplied **NextRun1.0.html**. The app renders React Native views and uses NativeWind 4. It does not load the HTML into a WebView. No extra UI kit, icon library, navigation library, or animation library is used. Browser-only shadcn/ui components are not imported into native screens.
+<h1 align="center">NextRun</h1>
 
-## Start on Windows
+<p align="center">
+  <b>AI stat tracking for pickup basketball.</b><br/>
+  Point a phone at the court. NextRun finds every player, follows the ball, and counts every basket — live.
+</p>
 
-Install Node 20.19.4 or newer. Extract the ZIP, open PowerShell in the `nextrun` folder containing `package.json`, then run:
+<p align="center">
+  Expo SDK 58 · React Native 0.88 · TypeScript · FastAPI · YOLO pose + ball/hoop models
+</p>
 
-```powershell
-npm.cmd ci
-npm.cmd start
+---
+
+![Live detection: players tracked, ball ringed in yellow, hoop in orange, baskets and points counted](docs/images/live-detection.jpg)
+
+<sub>Live detection on a real court: each player boxed with a stable ID, the ball ringed in yellow, the hoop in orange, baskets and points counted as they happen.</sub>
+
+## What it does
+
+| | |
+|---|---|
+| 🎥 **Live scouting camera** | Stream the phone camera to the AI and watch players, poses, the ball, hoops, 2PT/3PT zones and baskets drawn on screen in real time. Stop the session and it is saved for full analysis. |
+| 📤 **Upload a game** | Upload any game video. The full pipeline tracks every player, maps the court, and scores every shot, rebound, assist and point per player. |
+| 📊 **Results dashboard** | Annotated replay video, box score, shot chart, scoring log with running score, and one-tap fixes for any call the AI got wrong. |
+| 👥 **Teams** | Everyone the AI tracked is shown once, with a photo. Tap to put them on Team A or B and the stats re-run instantly. |
+| 🧠 **Models tab** | Accuracy of every model on its test set, and inference speed measured on your machine. |
+| 🏆 **The rest of the app** | Player cards, levels and XP, daily quests, titles, clubs, friends, game history and manual game logging. |
+
+## How live tracking works
+
+```
+Phone (Expo Go)                                  Laptop (FastAPI backend)
+───────────────                                  ────────────────────────
+camera frame ── JPEG ──────────────────────────▶ pose model    → players + skeletons
+                                                 ball/hoop     → ball, rims
+                                                 focus pass    → second, zoomed look for the ball
+                                                 trackers      → stable IDs, ball through occlusion
+overlay ◀────── players, ball (+ speed), hoops ─ court + zones → 2PT / 3PT, who has the ball
+                 baskets, score                  basket check  → made shots, points
 ```
 
-Open the project with a compatible Expo Go client or a development build. This project uses Expo SDK 54, React Native **0.81.5**, and React **19.1.0**. A different React Native version should not be installed manually.
+The overlay is drawn where things are **now**, not where they were when the frame was grabbed. Each answer carries each player's and the ball's speed, so the phone moves them forward by the time that passed.
 
-For an Android emulator, start the emulator and press **a** in the Expo terminal. Building iOS locally requires macOS and Xcode. To generate native Android/iOS projects from the checked-in Expo configuration, run `npx expo prebuild`. Native build toolchains are not included in the ZIP.
+**The ball stays on screen at all times:**
+- **Held:** once it is seen in someone's hands, it moves with that player, even while their body hides it.
+- **In the air:** a shot or pass follows its gravity arc through frames where the ball is blurred or blocked.
+- **Lost:** it goes to the player nearest to where it was last seen, until it is seen again.
+- **False balls are ignored:** red shorts, blue or green jerseys, lamp posts, things far too big, and jumps across the court in a single frame.
 
-The optional browser target can be started with `npm.cmd run web`; it keeps the HTML's centered 480px maximum app width. The primary implementation is mobile.
+**Players stay on screen too:**
+- **Running players keep their ID:** they are matched by where they are heading, not just by where they were.
+- **Hidden players stay:** someone behind another player is kept, drawn dashed, for up to 2.5 seconds.
+- **Boxes follow the camera:** they move with the picture when a hand-held phone pans.
+- **No blinking boxes:** a one-frame false detection never shows up.
 
-## Included screens
+## Quick start
 
-- Four intro slides, local account creation/login, athlete selection, height, weight, position, experience, and recording tips.
-- Home, level/PXP progression, daily quests, progress, title goals, and notifications.
-- Scouting camera simulation, file selection, upload presentation, and team assignment.
-- University directory, custom clubs, local feed, member roles, leaderboard, club logos, and invitation links.
-- Friends, local messages, and head-to-head records.
-- Player card front/back, all seven source shapes, eight series, ten patterns, four frame choices, bundled fonts, and photo selection.
-- Manual game logging, box scores, source MVP rules, XP, ranked/special titles, NBA mastery overview, player bank, filters, and comparisons.
-- Light/dark mode, audio controls, local city/campus, privacy selection, JSON save export/import, reset, and delete confirmation.
+You need **Node 20.19+**, **Python 3.10+**, the **Expo Go** app on your phone, and the model weights.
 
-## Shared components
-
-`src/components/ui.tsx` contains the shared text styles, buttons, inputs, cards, chips, segments, badges, progress bars, toggles, sliders, icons, and layout primitives. `PlayerCard.tsx` shares the card front/back and title badges between profile and customization. `App.tsx` owns the mobile shell, safe areas, navigation, and deep-link prompts. Domain state and persistence live in `src/state`.
-
-## Source fidelity and remaining differences
-
-The final CSS overrides and JavaScript view overrides in the HTML are authoritative. Removed face-scan/location-permission screens and the earlier sample activity were not reintroduced. Colors, spacing, radii, font files, icons, source SVG scenes, title art, university logos, player data, progression formulas, and mastery formulas were extracted from the supplied file. Fonts are bundled locally. Source-rendered robot art and preset card backgrounds are shipped as PNG assets.
-
-This is a complete runnable scaffold, **not a certified pixel-identical native port**. These differences remain:
-
-- Browser canvas/WebGL scenes are source-rendered still frames. Native floating motion is present, but the original continuous 3D movement, canvas pointer tracking, CSS blur, and all CSS glow effects are not reproduced exactly.
-- Preset series/shape/pattern backgrounds are reproduced from source artwork. Arbitrary custom hex colors update the card accents and saved options; the pre-rendered preset background does not fully regenerate in arbitrary colors.
-- Uploaded card photos remain intact. The browser's automatic cutout brush/segmentation and adaptive face-avoidance algorithm have not been ported; photo placement and clipping can differ for nonrectangular shapes.
-- Default robot thumbnails are bundled source renders rather than regenerated for every handle. Height scaling uses a native image transform. Native typography and shadows still need on-device visual QA.
-- Title/level changes update immediately; the elaborate browser evolution cinematic and every reward-specific sound sequence are not all wired. Common button sounds and game-save sounds use audio rendered from the source synthesizer.
-- Save files use a versioned native JSON envelope. Import/export of the HTML's separate encoded save-code format is not implemented.
-
-The HTML itself provides a local account demo, local friend messages, local clubs and a simulated recording/processing flow. Google/Apple buttons open the local account form. The scouting camera is real: the Live tab streams camera frames to the NextRun backend in `backend/` for live player, ball, hoop and basket detection, and Upload / Library / Models send game videos to it for full analysis (see below). Policies in the HTML were labels without supplied policy documents.
-
-Native credentials are salted SHA-256 hashes stored using SecureStore. App data is serialized to the app document directory; selected images are copied there so temporary picker paths do not expire. The browser target stores its local demo data in localStorage. App data is restored before saving starts, and writes are serialized.
-
-## Live detection and uploads
-
-The camera screen (`src/screens/Camera.tsx`, code in `src/live/`) needs the Python backend running on the same computer as Expo:
+### 1. Backend (the AI)
 
 ```bash
-cd backend && python -m venv ../.venv && ../.venv/bin/pip install -e .
+cd backend
+python -m venv ../.venv
+../.venv/bin/pip install -e ".[detect,api]"
 PYTHONPATH=src ../.venv/bin/python -m uvicorn nextrun_cv.api:app --host 0.0.0.0 --port 8000
 ```
 
-Model weights (`backend/weights/**/*.pt`) are not in git; copy them in from the team's shared folder. Then start Expo with `npx expo start --lan` and scan the QR code in Expo Go: the app reaches the backend on the same address it loaded from (port 8000). The phone and the computer must be on a network that lets devices talk to each other (a phone hotspot works; many campus networks block it). Set `EXPO_PUBLIC_API_URL` to use another backend address.
+Model weights (`backend/weights/**/*.pt`) are too large for git. Copy them in from the team's shared folder; `backend/weights/active.json` says which file each model uses.
+
+### 2. App
+
+```bash
+npm ci
+npx expo start --lan
+```
+
+Scan the QR code with the iPhone camera (or in Expo Go on Android). The app talks to the backend on the same computer it loaded from, at port 8000, so there is nothing to configure. Set `EXPO_PUBLIC_API_URL` to use a backend somewhere else.
+
+> **Phone and laptop must be able to reach each other.** Many campus and office Wi-Fi networks block this. A **phone hotspot** works every time: connect the laptop to it, restart `expo start --lan`, and scan the new QR code.
+
+To run it in a browser instead, use `npx expo start --web`. The browser version records with the webcam and uploads the clip when you stop.
+
+### 3. Demo it
+
+1. Open **Camera → Live**, prop the phone up (ideally on a tripod) so the whole half-court and the hoop are in view.
+2. Tap the red button and play. Players, the ball and the hoop are tracked on screen, and every made shot is counted.
+3. Tap again to stop. The session is saved and the full analysis opens on the **Upload** tab.
+
+Tips: a steady camera, good light, and the hoop in the picture make the biggest difference.
+
+## Project structure
+
+```text
+App.tsx                  app shell, navigation, deep links
+src/screens/             Home, Camera, History, Community, Profile, Settings, Onboarding
+src/live/                live camera, upload, results dashboard, teams, models; API client (api.ts)
+src/components/          shared UI (ui.tsx), player cards, photo editing
+src/state/               app data, persistence, progression and mastery rules
+src/theme/               colors, typography, bundled artwork
+assets/                  fonts, icons, artwork, audio
+backend/
+  src/nextrun_cv/        detection, tracking, court mapping, events, stats, FastAPI app (api.py)
+  tests/                 pytest suite (tests/test_live.py covers the live trackers)
+  eval/                  model accuracy results shown in the Models tab
+  weights/               model configs (weights themselves are not in git)
+tests/                   app regression tests
+```
 
 ## Checks
 
-```powershell
-npm.cmd run check
-npx expo install --check
-npx expo export --platform all
+```bash
+npm run check                                              # TypeScript + app tests
+cd backend && PYTHONPATH=src ../.venv/bin/python -m pytest # backend tests
 ```
 
-`npm run check` performs strict TypeScript checking and six regression tests for scoring, MVP ties, XP overflow/cap, fresh-player state, titles, and mastery tier/matching behavior. `package-lock.json` is included for reproducible installation. JavaScript export checks do not replace device testing or signed native builds.
+## Tech stack
 
-## Project map
+- **App:** Expo SDK 58, React Native 0.88, React 19, TypeScript, NativeWind, expo-camera, react-native-svg, Skia, Reanimated.
+- **Backend:** Python, FastAPI, OpenCV, Ultralytics YOLO:
+  - pose model for players;
+  - a custom ball and hoop detector;
+  - a court-keypoint model.
+- **Tracking:** BoT-SORT with person re-identification for uploads; for live mode, custom trackers in `backend/src/nextrun_cv/api.py`.
 
-```text
-App.tsx                 mobile shell and navigation
-index.ts                Expo registration
-src/components/         reusable native components
-src/screens/            page implementations
-src/state/              persistence, account state, progression, mastery, audio
-src/theme/              exact source palette, typography, local asset registry
-src/data/               extracted universities, players, design choices
-assets/                 bundled fonts, icons, source-rendered artwork, audio
-scripts/                asset registry and optional source extraction tools
-tests/                  domain regression tests
-docs/                   source inventory and implementation notes
-```
+## Known limits
 
-## Optional artwork regeneration
-
-All runtime assets are already included. `reference/NextRun1.0.html` is the unchanged uploaded reference and is never loaded by the app. To regenerate source-derived images/audio, install the separate build tools with `npm install --prefix scripts/tools`, then run `node scripts/extract-source.cjs` followed by `npm run assets:registry`. These tools use the source's own software renderer and SVG generators; they are not mobile dependencies. `docs/source-styles.css` preserves the complete source cascade for future visual comparisons.
-
-The SDK 54 `expo-asset` version is explicitly pinned to prevent npm from satisfying the audio module’s broad peer dependency with a newer SDK’s asset runtime.
+- **Blurry footage:** players the detector can't see at all (heavy blur, very far away, or filmed off another screen) can't be tracked. A steady phone pointed at a real court works best.
+- **Simulated social features:** accounts, friends, messages and clubs are local to the device. There is no multi-device server yet.
+- **Not a pixel-perfect port:** the UI was rebuilt natively from the original design (`reference/NextRun1.0.html`). Some web-only effects are still frames rather than live 3D: canvas scenes, CSS blur and glow.
