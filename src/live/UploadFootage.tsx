@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Animated, GestureResponderEvent, Image, Pressable, Text, View } from "react-native";
+import { Animated, Easing, GestureResponderEvent, Image, Pressable, Text, View } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import { useLive as useApp } from "./kit";
 import { Button, Card, Label, Scene, Row, Badge, Progress } from "./kit";
@@ -14,7 +14,6 @@ import {
   GameStatus,
   getGame,
   listGames,
-  previewUrl,
   uploadGame,
   videoUrl,
 } from "./api";
@@ -57,6 +56,61 @@ function detail(key: string, g: GameStatus): string {
         : "looking for the court";
   if (key === "events") return "scoring every shot, per player";
   return "boxes, names, points, ball trail";
+}
+
+const STAGE_TEXT: Record<GameStatus["status"], string> = {
+  queued: "Getting ready…",
+  detecting: "Finding every player and the ball…",
+  calibrating: "Mapping the court…",
+  analyzing: "Scoring every shot…",
+  rendering: "Making your game video…",
+  done: "Done",
+  failed: "Something went wrong",
+  cancelled: "Stopped",
+};
+
+// Shown while a video uploads and the models work on it: a spinning ball and what is happening, not the frames.
+function Loading({ stage, progress }: { stage: string; progress: number | null }) {
+  const t = useTheme();
+  const spin = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const a = Animated.loop(Animated.timing(spin, { toValue: 1, duration: 1400, easing: Easing.linear, useNativeDriver: true }));
+    a.start();
+    return () => a.stop();
+  }, [spin]);
+  const rotate = spin.interpolate({ inputRange: [0, 1], outputRange: ["0deg", "360deg"] });
+  return (
+    <Scene name="gate" style={{ height: 190, marginTop: 8, borderRadius: 14, overflow: "hidden" }}>
+      <View style={{ flex: 1, backgroundColor: "rgba(5,5,6,0.72)", alignItems: "center", justifyContent: "center", paddingHorizontal: 20 }}>
+        <View style={{ width: 64, height: 64, alignItems: "center", justifyContent: "center" }}>
+          <Animated.View
+            style={{
+              position: "absolute",
+              width: 64,
+              height: 64,
+              borderRadius: 32,
+              borderWidth: 4,
+              borderColor: "rgba(255,255,255,0.12)",
+              borderTopColor: t.accent,
+              transform: [{ rotate }],
+            }}
+          />
+          <Animated.Text style={{ fontSize: 28, transform: [{ rotate }] }}>🏀</Animated.Text>
+        </View>
+        <Text style={{ color: "#fff", fontFamily: "Inter-600", fontSize: 14, marginTop: 14, textAlign: "center" }}>{stage}</Text>
+        {progress != null && (
+          <View style={{ width: "70%", marginTop: 12 }}>
+            <View style={{ height: 6, borderRadius: 3, backgroundColor: "rgba(255,255,255,0.15)", overflow: "hidden" }}>
+              <View style={{ width: `${Math.max(3, progress * 100)}%`, height: 6, borderRadius: 3, backgroundColor: t.accent }} />
+            </View>
+            <Text style={{ color: "rgba(255,255,255,0.7)", fontFamily: "JetBrainsMono-500", fontSize: 11, marginTop: 6, textAlign: "center" }}>
+              {Math.round(progress * 100)}%
+            </Text>
+          </View>
+        )}
+      </View>
+    </Scene>
+  );
 }
 
 function Pulse({ color }: { color: string }) {
@@ -173,7 +227,6 @@ export function UploadFootage() {
   const [g, setG] = useState<GameStatus | null>(null),
     [err, setErr] = useState(""),
     [busy, setBusy] = useState(false),
-    [tick, setTick] = useState(0),
     [fixing, setFixing] = useState(false),
     [teamsSaved, setTeamsSaved] = useState(false),
     [stopping, setStopping] = useState(false),
@@ -238,7 +291,6 @@ export function UploadFootage() {
     const timer = setInterval(async () => {
       try {
         setG(await getGame(id));
-        setTick((n) => n + 1);
       } catch (e) {
         setErr((e as Error).message);
       }
@@ -246,22 +298,15 @@ export function UploadFootage() {
     return () => clearInterval(timer);
   }, [id, active]);
 
-  const showPreview = !!g && active && g.frames_done > 0,
-    label = g?.name || s.uploadName,
+  const label = g?.name || s.uploadName,
     estimated = !!g && g.status === "done" && (g.court_method === "estimate" || (g.court_conf ?? 0) < 0.5);
 
   return (
     <>
       <Card>
         <Label kind="h3" style={{ textAlign: "center" }}>Upload game footage</Label>
-        {showPreview ? (
-          <View style={{ marginTop: 8, borderRadius: 14, overflow: "hidden", backgroundColor: INK, aspectRatio: 16 / 9 }}>
-            <Image source={{ uri: previewUrl(g!.id, tick) }} style={{ width: "100%", height: "100%" }} resizeMode="contain" />
-            <View style={{ position: "absolute", top: 8, left: 8, flexDirection: "row", alignItems: "center", backgroundColor: "rgba(11,18,32,0.8)", borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 }}>
-              <Pulse color="#EF4444" />
-              <Text style={{ color: "#fff", fontSize: 10, fontWeight: "800", letterSpacing: 1 }}>LIVE VISION</Text>
-            </View>
-          </View>
+        {busy || active ? (
+          <Loading stage={busy ? "Uploading your video…" : STAGE_TEXT[g!.status]} progress={busy ? null : g!.progress} />
         ) : (
           <Scene name="gate" style={{ height: 190, marginTop: 8, borderRadius: 14, overflow: "hidden" }}>
           </Scene>
@@ -348,7 +393,7 @@ export function UploadFootage() {
             <View>
               <Text style={{ color: "#F1F5F9", fontWeight: "800", fontSize: 16 }}>Models at work</Text>
               <Text style={{ color: "#64748B", fontSize: 11 }}>
-                {g.frames_total ? `frame ${Math.min(g.frames_done, g.frames_total)} of ${g.frames_total}` : "starting up"}
+                {g.status === "done" ? "finished" : g.status === "failed" || g.status === "cancelled" ? g.status : STAGE_TEXT[g.status]}
               </Text>
             </View>
             <Text style={{ color: CYAN, fontWeight: "800", fontSize: 28 }}>{Math.round(g.progress * 100)}%</Text>
