@@ -1,0 +1,45 @@
+{
+  "expo": {
+    "name": "NextRun",
+    "slug": "nextrun",
+    "scheme": "nextrun",
+    "version": "1.0.0",
+    "orientation": "default",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.nextrun.app"
+    },
+    "android": {
+      "package": "com.nextrun.app",
+      "edgeToEdgeEnabled": true
+    },
+    "web": {
+      "bundler": "metro",
+      "name": "NextRun"
+    },
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Choose a photo for your NextRun player card or club logo."
+        }
+      ],
+      "expo-secure-store",
+      "expo-asset",
+      "expo-audio",
+      "expo-font",
+      "expo-sharing",
+      "expo-video",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "NextRun uses the camera to track your game live.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ]
+    ]
+  }
+}
