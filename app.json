@@ -4,7 +4,7 @@
     "slug": "nextrun",
     "scheme": "nextrun",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
@@ -26,7 +26,20 @@
           "photosPermission": "Choose a photo for your NextRun player card or club logo."
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      "expo-asset",
+      "expo-audio",
+      "expo-font",
+      "expo-sharing",
+      "expo-video",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "NextRun uses the camera to track your game live.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ]
     ]
   }
 }

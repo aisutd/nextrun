@@ -55,7 +55,7 @@ const navItems = [
 function Shell() {
   const { route, go, ready, data, setData, colors, saveError } = useApp(),
     insets = useSafeAreaInsets(),
-    scroller = useRef<ScrollView>(null);
+    scroller = useRef<React.ComponentRef<typeof ScrollView>>(null);
   useEffect(() => {
     scroller.current?.scrollTo({ y: 0, animated: false });
   }, [route]);
@@ -183,7 +183,6 @@ function Shell() {
     >
       <StatusBar
         barStyle={data.theme === "light" ? "dark-content" : "light-content"}
-        backgroundColor={colors.bg}
       />
       <KeyboardAvoidingView
         behavior={Platform.OS === "ios" ? "padding" : undefined}

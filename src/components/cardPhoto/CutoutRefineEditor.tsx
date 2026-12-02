@@ -46,15 +46,13 @@ export function CutoutRefineEditor({
         .runOnJS(true)
         .minDistance(0)
         .onStart(event => {
-          const path = Skia.Path.Make();
-          path.moveTo(event.x, event.y);
+          const path = Skia.PathBuilder.Make().moveTo(event.x, event.y).build();
           setActiveStroke({path, mode, width: brushSize});
         })
         .onUpdate(event => {
           setActiveStroke(current => {
             if (!current) return current;
-            const next = current.path.copy();
-            next.lineTo(event.x, event.y);
+            const next = Skia.PathBuilder.MakeFromPath(current.path).lineTo(event.x, event.y).build();
             return {...current, path: next};
           });
         })

@@ -5,7 +5,8 @@
     "allowJs": true,
     "checkJs": false,
     "resolveJsonModule": true,
-    "noEmit": true
+    "noEmit": true,
+    "types": ["nativewind/types"]
   },
   "include": ["**/*.ts", "**/*.tsx", "nativewind-env.d.ts"],
   "exclude": ["node_modules", "dist"]

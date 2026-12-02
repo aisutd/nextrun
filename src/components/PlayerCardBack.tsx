@@ -19,10 +19,10 @@ export function PlayerCardBack({width,tier,finish,color,name,rating,position,pea
   const text=(value:string|number,size:number,style:object={})=><Text numberOfLines={1} adjustsFontSizeToFit style={[{color:'#fff',fontSize:size*s,fontWeight:'800',includeFontPadding:false},style]}>{value}</Text>;
   const rows:[string,string|number][]=[['Points per game',stats.pts],['Rebounds per game',stats.reb],['Assists per game',stats.ast],['Three-point percentage',stats.threePoint],['Field goal percentage',stats.fieldGoal]];
   const rule=<LinearGradient colors={metal} start={{x:0,y:0}} end={{x:1,y:0}} style={{height:Math.max(1,1.5*s),marginVertical:5*s}}/>;
-  return <View pointerEvents="none" style={[StyleSheet.absoluteFillObject,{backgroundColor:'#101012',padding:10*s}]}>
+  return <View pointerEvents="none" style={[StyleSheet.absoluteFill,{backgroundColor:'#101012',padding:10*s}]}>
     <LinearGradient colors={metal} start={{x:0,y:0}} end={{x:1,y:1}} style={{flex:1,borderRadius:22*s,padding:5*s}}>
       <LinearGradient colors={['#252529','#09090b','#242428']} style={{flex:1,borderRadius:17*s,padding:7*s}}>
-        {color && <View style={[StyleSheet.absoluteFillObject,{backgroundColor:color,opacity:.18,borderRadius:17*s}]}/>}
+        {color && <View style={[StyleSheet.absoluteFill,{backgroundColor:color,opacity:.18,borderRadius:17*s}]}/>}
         <View style={{flex:1,borderWidth:Math.max(.5,s),borderColor:metal[2],borderRadius:12*s,paddingHorizontal:12*s,paddingVertical:9*s,justifyContent:'space-between'}}>
           <View style={{alignItems:'center',gap:3*s}}>
             {text('NEXTRUN',18,{color:'#FF6A00',fontStyle:'italic',letterSpacing:3*s})}

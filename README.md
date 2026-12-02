@@ -45,9 +45,20 @@ This is a complete runnable scaffold, **not a certified pixel-identical native p
 - Title/level changes update immediately; the elaborate browser evolution cinematic and every reward-specific sound sequence are not all wired. Common button sounds and game-save sounds use audio rendered from the source synthesizer.
 - Save files use a versioned native JSON envelope. Import/export of the HTML's separate encoded save-code format is not implemented.
 
-The HTML itself provides a local account demo, local friend messages, local clubs and a simulated recording/processing flow. This scaffold preserves that scope: Google/Apple buttons open the local account form, recordings do not capture/analyze camera video, upload queues do not contact a processing service, and there is no multi-device backend. Policies in the HTML were labels without supplied policy documents.
+The HTML itself provides a local account demo, local friend messages, local clubs and a simulated recording/processing flow. Google/Apple buttons open the local account form. The scouting camera is real: the Live tab streams camera frames to the NextRun backend in `backend/` for live player, ball, hoop and basket detection, and Upload / Library / Models send game videos to it for full analysis (see below). Policies in the HTML were labels without supplied policy documents.
 
 Native credentials are salted SHA-256 hashes stored using SecureStore. App data is serialized to the app document directory; selected images are copied there so temporary picker paths do not expire. The browser target stores its local demo data in localStorage. App data is restored before saving starts, and writes are serialized.
+
+## Live detection and uploads
+
+The camera screen (`src/screens/Camera.tsx`, code in `src/live/`) needs the Python backend running on the same computer as Expo:
+
+```bash
+cd backend && python -m venv ../.venv && ../.venv/bin/pip install -e .
+PYTHONPATH=src ../.venv/bin/python -m uvicorn nextrun_cv.api:app --host 0.0.0.0 --port 8000
+```
+
+Model weights (`backend/weights/**/*.pt`) are not in git; copy them in from the team's shared folder. Then start Expo with `npx expo start --lan` and scan the QR code in Expo Go: the app reaches the backend on the same address it loaded from (port 8000). The phone and the computer must be on a network that lets devices talk to each other (a phone hotspot works; many campus networks block it). Set `EXPO_PUBLIC_API_URL` to use another backend address.
 
 ## Checks
 

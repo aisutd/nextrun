@@ -143,7 +143,7 @@ export function Button({
         <View
           pointerEvents="none"
           style={[
-            StyleSheet.absoluteFillObject,
+            StyleSheet.absoluteFill,
             { borderRadius: 15, overflow: "hidden" },
           ]}
         >

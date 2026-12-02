@@ -1,83 +1,52 @@
 import React, { useEffect, useState } from "react";
-import { View, Pressable } from "react-native";
-import * as DocumentPicker from "expo-document-picker";
+import { Platform, Pressable, View } from "react-native";
 import { useApp } from "../state/AppContext";
-import {
-  Art,
-  Badge,
-  Bar,
-  Button,
-  Card,
-  Chips,
-  Row,
-  Segments,
-  T,
-} from "../components/ui";
+import { Art, Badge, Button, Card, Chips, Row, Segments, T } from "../components/ui";
 import { accent } from "../theme/tokens";
-export function UploadFootage() {
-  const { data, setData } = useApp(),
-    files = data.uploads,
-    setFiles = (fn: (f: string[]) => string[]) =>
-      setData((d) => ({ ...d, uploads: fn(d.uploads) })),
-    [error, setError] = useState("");
-  async function choose() {
-    try {
-      const r = await DocumentPicker.getDocumentAsync({
-        type: "video/*",
-        copyToCacheDirectory: true,
-      });
-      if (!r.canceled) setFiles((f) => [...f, r.assets[0].name]);
-    } catch {
-      setError("Could not open this video. Try again.");
-    }
-  }
-  return (
-    <Card style={{ alignItems: "center" }}>
-      <T kind="h3">Upload game footage</T>
-      <View
-        style={{
-          height: 190,
-          width: "100%",
-          marginTop: 8,
-          borderRadius: 14,
-          overflow: "hidden",
-        }}
-      >
-        <Art name="gate" />
-      </View>
-      <T
-        kind="muted"
-        style={{ marginTop: 6, marginBottom: 10, textAlign: "center" }}
-      >
-        {files.length
-          ? `✓ ${files.at(-1)} queued for processing`
-          : "Drag a game video here or choose a file."}
-      </T>
-      <Button onPress={choose}>Choose video</Button>
-      {!!error && <T style={{ color: "#ef4444" }}>{error}</T>}
-      {files.map((f, i) => (
-        <View key={i} style={{ width: "100%" }}>
-          <T kind="mono">{f} — queued</T>
-          <Bar value={0.03} />
-        </View>
-      ))}
-    </Card>
-  );
-}
+import { useLive } from "../live/kit";
+import { LiveCamera } from "../live/LiveCamera";
+import { Queue, UploadFootage } from "../live/UploadFootage";
+import { ModelMetrics } from "../live/ModelMetrics";
+import { GameStatus, uploadGame } from "../live/api";
+
+// The club hub's Upload tab shows the same upload card.
+export { UploadFootage };
+
+const clock = (sec: number) =>
+  `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+
 export function Camera() {
-  const { data, colors, go, setHistoryTab, setLogging, completeQuest } =
-      useApp(),
-    [tab, setTab] = useState("Live"),
-    [mode, setMode] = useState("Casual Pickup"),
-    [rec, setRec] = useState(false),
-    [seconds, setSeconds] = useState(0),
+  const { data, colors, go, setHistoryTab, setLogging, completeQuest } = useApp(),
+    { s, patch } = useLive(),
+    [now, setNow] = useState(Date.now()),
+    [saveErr, setSaveErr] = useState(""),
     [roster, setRoster] = useState<Record<string, string>>({});
   useEffect(() => {
-    if (!rec) return;
-    const t = setInterval(() => setSeconds((s) => s + 1), 1000);
-    return () => clearInterval(t);
-  }, [rec]);
-  const time = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+    if (!s.recording) return;
+    const id = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(id);
+  }, [s.recording]);
+  // browser: the recorded clip is uploaded and analyzed like any other video
+  async function saveRecording(file: File) {
+    setSaveErr("");
+    patch({ uploading: true });
+    try {
+      const game = await uploadGame({ uri: "", name: file.name, mimeType: file.type, file });
+      patch({ gameId: game.id, uploadName: file.name, cameraTab: "Upload", uploading: false, recording: false });
+    } catch (e) {
+      patch({ uploading: false, recording: false });
+      setSaveErr(`Could not upload the recording: ${(e as Error).message}`);
+    }
+  }
+  // phone: the backend saved the live session's frames as a game; show its full analysis on the Upload tab
+  function sessionSaved(game: GameStatus) {
+    patch({ gameId: game.id, uploadName: game.name, cameraTab: "Upload", uploading: false, recording: false });
+  }
+  function sessionFailed(message: string) {
+    patch({ uploading: false, recording: false });
+    setSaveErr(`Could not save the live session: ${message}`);
+  }
+  const elapsed = clock(Math.max(0, Math.floor((now - s.startedAt) / 1000)));
   return (
     <>
       <Row style={{ justifyContent: "space-between" }}>
@@ -85,123 +54,99 @@ export function Camera() {
           <T kind="hud">Scouting</T>
           <T kind="h2">Scouting camera</T>
         </View>
-        <Badge>{rec ? "● REC" : "READY"}</Badge>
+        <Badge>{s.recording ? "● REC" : "READY"}</Badge>
       </Row>
       <View style={{ marginTop: 14 }}>
         <Segments
-          options={["Live", "Upload", "Library"]}
-          value={tab}
-          onChange={setTab}
+          options={["Live", "Upload", "Library", "Models"]}
+          value={s.cameraTab}
+          onChange={(cameraTab) => patch({ cameraTab })}
         />
       </View>
-      <Card>
-        <T kind="hud">Heads up</T>
-        <T kind="muted" style={{ marginTop: 4, marginBottom: 8 }}>
-          Recording does not produce stats yet. Log your games by hand to earn
-          XP, MVPs and titles.
-        </T>
-        <Button
-          style={{
-            alignSelf: "flex-start",
-            marginBottom: 0,
-            paddingVertical: 10,
-          }}
-          onPress={() => {
-            setLogging(true);
-            setHistoryTab("Sessions");
-            go("history");
-          }}
-        >
-          Log a game
-        </Button>
-      </Card>
-      {tab === "Upload" ? (
+      {s.cameraTab === "Upload" ? (
         <UploadFootage />
-      ) : tab === "Library" ? (
-        <Card>
-          <Row style={{ justifyContent: "space-between" }}>
-            <T kind="h3">Processing queue</T>
-            <Badge>{data.uploads.length} IN QUEUE</Badge>
-          </Row>
-          {data.uploads.map((f, i) => (
-            <View key={i} style={{ marginTop: 12 }}>
-              <T kind="mono">{f} — queued</T>
-              <Bar value={0.03} />
-            </View>
-          ))}
-        </Card>
+      ) : s.cameraTab === "Library" ? (
+        <Queue />
+      ) : s.cameraTab === "Models" ? (
+        <ModelMetrics />
       ) : (
         <>
           <Segments
             options={["Casual Pickup", "Tournament Game", "Solo Drills"]}
-            value={mode}
-            onChange={setMode}
+            value={s.mode}
+            onChange={(mode) => patch({ mode })}
           />
-          <View
-            style={{
-              height: 238,
-              borderRadius: 24,
-              borderWidth: 1,
-              borderColor: colors.edge,
-              overflow: "hidden",
-              marginBottom: 12,
-            }}
-          >
-            <Art name="court" />
-            <Art
-              name="court-guide"
-              resizeMode="stretch"
+          <LiveCamera
+            active={s.recording}
+            accent={accent}
+            onRecorded={saveRecording}
+            onSaved={sessionSaved}
+            onSaveError={sessionFailed}
+          />
+          {!s.recording && (
+            <View
               style={{
-                position: "absolute",
-                inset: 0,
-                width: undefined,
-                height: undefined,
+                height: 238,
+                borderRadius: 24,
+                borderWidth: 1,
+                borderColor: colors.edge,
+                overflow: "hidden",
+                marginBottom: 12,
               }}
-            />
-            {[
-              [12, 12],
-              [undefined, 12],
-              [12, undefined],
-              [undefined, undefined],
-            ].map(([l, t], i) => (
-              <View
-                key={i}
-                style={{
-                  position: "absolute",
-                  left: l,
-                  top: t,
-                  right: l === undefined ? 12 : undefined,
-                  bottom: t === undefined ? 12 : undefined,
-                  width: 24,
-                  height: 24,
-                  borderWidth: 2.5,
-                  borderColor: accent,
-                  borderRightWidth: l ? 0 : 2.5,
-                  borderLeftWidth: l ? 2.5 : 0,
-                  borderBottomWidth: t ? 0 : 2.5,
-                  borderTopWidth: t ? 2.5 : 0,
-                }}
-              />
-            ))}
-            <View style={{ position: "absolute", right: 44, top: 14 }}>
-              <Badge>{rec ? `● REC 1080p · ${time}` : "READY 1080p"}</Badge>
-            </View>
-            <T
-              kind="hud"
-              style={{ position: "absolute", left: 44, bottom: 16 }}
             >
-              Align court lines to guide
-            </T>
-          </View>
+              <Art name="court" />
+              <Art
+                name="court-guide"
+                resizeMode="stretch"
+                style={{ position: "absolute", inset: 0, width: undefined, height: undefined }}
+              />
+              {[
+                [12, 12],
+                [undefined, 12],
+                [12, undefined],
+                [undefined, undefined],
+              ].map(([l, t], i) => (
+                <View
+                  key={i}
+                  style={{
+                    position: "absolute",
+                    left: l,
+                    top: t,
+                    right: l === undefined ? 12 : undefined,
+                    bottom: t === undefined ? 12 : undefined,
+                    width: 24,
+                    height: 24,
+                    borderWidth: 2.5,
+                    borderColor: accent,
+                    borderRightWidth: l ? 0 : 2.5,
+                    borderLeftWidth: l ? 2.5 : 0,
+                    borderBottomWidth: t ? 0 : 2.5,
+                    borderTopWidth: t ? 2.5 : 0,
+                  }}
+                />
+              ))}
+              <View style={{ position: "absolute", right: 44, top: 14 }}>
+                <Badge>{s.uploading ? "SAVING…" : "READY · LIVE AI"}</Badge>
+              </View>
+              <T kind="hud" style={{ position: "absolute", left: 44, bottom: 16 }}>
+                Align court lines to guide
+              </T>
+            </View>
+          )}
+          {!!saveErr && <T style={{ color: "#ef4444", marginBottom: 8 }}>{saveErr}</T>}
           <Card>
             <Row style={{ justifyContent: "space-between" }}>
               <T kind="h3">Roster</T>
               <T kind="mono">
-                Team A · {Object.values(roster).filter((v) => v === "A").length}{" "}
-                | Team B ·{" "}
+                Team A · {Object.values(roster).filter((v) => v === "A").length} | Team B ·{" "}
                 {Object.values(roster).filter((v) => v === "B").length}
               </T>
             </Row>
+            {data.friends.length === 0 && (
+              <T kind="muted" style={{ marginTop: 8 }}>
+                Players are found and tracked automatically. Add friends to tag them to a team.
+              </T>
+            )}
             {data.friends.map((f) => (
               <Row
                 key={f.name}
@@ -223,11 +168,20 @@ export function Camera() {
           </Card>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={rec ? "Stop recording" : "Start session"}
+            accessibilityLabel={s.recording ? "Stop live session" : "Start live session"}
+            disabled={s.uploading && !s.recording}
             onPress={() => {
-              if (rec) completeQuest("rec");
-              else setSeconds(0);
-              setRec(!rec);
+              setNow(Date.now());
+              if (s.recording) {
+                setSaveErr("");
+                completeQuest("rec");
+              }
+              // phone: stopping saves the session on the backend, so show "Saving" until it answers
+              patch({
+                recording: !s.recording,
+                startedAt: Date.now(),
+                ...(s.recording && Platform.OS !== "web" ? { uploading: true } : {}),
+              });
             }}
             style={{
               width: 84,
@@ -240,20 +194,42 @@ export function Camera() {
               alignItems: "center",
               justifyContent: "center",
               marginVertical: 8,
+              opacity: s.uploading && !s.recording ? 0.5 : 1,
             }}
           >
             <View
               style={{
-                width: rec ? 28 : 56,
-                height: rec ? 28 : 56,
-                borderRadius: rec ? 7 : 56,
+                width: s.recording ? 28 : 56,
+                height: s.recording ? 28 : 56,
+                borderRadius: s.recording ? 7 : 56,
                 backgroundColor: "#ef4444",
               }}
             />
           </Pressable>
           <T kind="mono" style={{ textAlign: "center" }}>
-            {rec ? `Recording ${mode}… tap to stop` : "Tap to start session"}
+            {s.recording
+              ? `● ${elapsed} · ${s.mode} with live detection… tap to stop and analyze`
+              : s.uploading
+                ? Platform.OS === "web"
+                  ? "Uploading recording…"
+                  : "Saving the session for full analysis…"
+                : "Tap to start a live session"}
           </T>
+          <Card style={{ marginTop: 14 }}>
+            <T kind="muted" style={{ marginBottom: 8 }}>
+              No camera handy? You can still log a game by hand to earn XP, MVPs and titles.
+            </T>
+            <Button
+              style={{ alignSelf: "flex-start", marginBottom: 0, paddingVertical: 10 }}
+              onPress={() => {
+                setLogging(true);
+                setHistoryTab("Sessions");
+                go("history");
+              }}
+            >
+              Log a game
+            </Button>
+          </Card>
         </>
       )}
     </>

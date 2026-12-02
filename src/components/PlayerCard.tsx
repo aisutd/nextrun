@@ -204,7 +204,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   fullLayer: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     width: '100%',
     height: '100%',
   },
@@ -216,7 +216,7 @@ const styles = StyleSheet.create({
     height: '62%',
   },
   textLayer: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
   },
   ratingBlock: {
     position: 'absolute',
